@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ROS 2 / 데이터
+build/
+install/
+log/
+*.db3
+*.mcap
+*.pt
+*.onnx
+datasets/
