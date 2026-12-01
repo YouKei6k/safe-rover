@@ -1,0 +1,5 @@
+# /safe_rover/set_arm_pose
+string pose                    # PATROL or HOME
+---
+bool success
+string message

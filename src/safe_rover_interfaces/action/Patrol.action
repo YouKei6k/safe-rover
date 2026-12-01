@@ -1,0 +1,14 @@
+# /safe_rover/patrol (F-06)
+# Goal
+string[] points                # patrol point names, empty = all points in config
+int32 laps                     # number of laps, 0 = until canceled
+---
+# Result
+bool success
+string reason                  # error code when failed
+int32 completed_laps
+---
+# Feedback
+string current_point
+int32 current_lap
+uint8 state                    # PatrolStatus.STATE_*
