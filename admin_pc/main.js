@@ -5,6 +5,7 @@ const DEFAULTS = {
   riskTopic: '/safe_rover/risk',
   statusTopic: '/safe_rover/status',
   alarmTopic: '/safe_rover/alarm_status',
+  detectionTopic: '/safe_rover/detections',
   imageTopic: '/depth_cam/rgb/image_raw/compressed',
 };
 const STORAGE_KEY = 'safe-rover-admin-events-v1';
@@ -16,6 +17,8 @@ const state = {
   latestPatrol: null,
   latestRisk: null,
   latestFrames: [],
+  latestDetections: [],
+  lastDetectionAt: 0,
   lastFrameAt: 0,
   lastPatrolAt: 0,
   lastAlarmAt: 0,
@@ -180,7 +183,8 @@ function connectRos() {
     state.topics.forEach((topic) => topic.unsubscribe());
     state.topics = [];
     state.ros.close();
-    state.ros = null;
++
++    state.topics = [];
     setRosConnected(false);
     setConnectionMessage('ROS 연결을 해제했습니다.');
     return;
@@ -200,6 +204,7 @@ function connectRos() {
     subscribe(DEFAULTS.riskTopic, 'safe_rover_interfaces/msg/Risk', onRisk);
     subscribe(DEFAULTS.statusTopic, 'safe_rover_interfaces/msg/PatrolStatus', onPatrolStatus);
     subscribe(DEFAULTS.alarmTopic, 'std_msgs/msg/String', onAlarmStatus);
+    subscribe(DEFAULTS.detectionTopic, 'safe_rover_interfaces/msg/DetectionArray', onDetections);
     subscribe(DEFAULTS.imageTopic, 'sensor_msgs/msg/CompressedImage', onCompressedImage,
       { throttle_rate: 100, queue_length: 1, queue_size: 1 });
   });
@@ -209,11 +214,88 @@ function connectRos() {
   state.ros.on('close', () => {
     setRosConnected(false);
     setConnectionMessage('ROSBridge 연결이 끊겼습니다. 서버와 네트워크를 확인하세요.');
-    state.ros = null;
++
++    state.topics = [];
     state.topics = [];
   });
 }
 
+function detectionColor(className) {
+  if (className === 'no_helmet' || className === 'no_vest') return '#ff4d57';
+  if (className === 'helmet' || className === 'vest') return '#55d69e';
+  if (className === 'person') return '#55c7ff';
+  if (className === 'excavator') return '#f4bd55';
+  return '#dce7ed';
+}
+
+function onDetections(message) {
+  state.latestDetections = Array.isArray(message.detections) ? message.detections.slice(0, 100) : [];
+  state.lastDetectionAt = Date.now();
+  renderDetectionOverlay();
+}
+
+function renderDetectionOverlay() {
+  const canvas = $('detectionOverlay');
+  const stage = $('videoStage');
+  if (!canvas || !stage) return;
+
+  const width = stage.clientWidth;
+  const height = stage.clientHeight;
+  if (!width || !height) return;
+
+  const pixelRatio = window.devicePixelRatio || 1;
+  const pixelWidth = Math.round(width * pixelRatio);
+  const pixelHeight = Math.round(height * pixelRatio);
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+  }
+
+  const context = canvas.getContext('2d');
+  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  context.clearRect(0, 0, width, height);
+
+  if (!state.lastDetectionAt || Date.now() - state.lastDetectionAt > 1500) return;
+
+  const scale = Math.min(width / 640, height / 360);
+  const offsetX = (width - 640 * scale) / 2;
+  const offsetY = (height - 360 * scale) / 2;
+  context.lineWidth = 2;
+  context.font = '12px Arial, sans-serif';
+  context.textBaseline = 'top';
+
+  state.latestDetections.forEach((detection) => {
+    if (!detection || !detection.class_name) return;
+    const xMin = Number(detection.x_min);
+    const yMin = Number(detection.y_min);
+    const xMax = Number(detection.x_max);
+    const yMax = Number(detection.y_max);
+    if (![xMin, yMin, xMax, yMax].every(Number.isFinite)) return;
+
+    const left = Math.max(0, Math.min(640, xMin));
+    const top = Math.max(0, Math.min(360, yMin));
+    const right = Math.max(0, Math.min(640, xMax));
+    const bottom = Math.max(0, Math.min(360, yMax));
+    if (right <= left || bottom <= top) return;
+
+    const x = offsetX + left * scale;
+    const y = offsetY + top * scale;
+    const boxWidth = (right - left) * scale;
+    const boxHeight = (bottom - top) * scale;
+    const color = detectionColor(detection.class_name);
+    const confidence = Math.max(0, Math.min(1, Number(detection.confidence) || 0));
+    const label = detection.class_name + ' ' + (confidence * 100).toFixed(0) + '%';
+
+    context.strokeStyle = color;
+    context.strokeRect(x, y, boxWidth, boxHeight);
+    const labelWidth = context.measureText(label).width + 8;
+    const labelY = Math.max(0, y - 18);
+    context.fillStyle = color;
+    context.fillRect(x, labelY, labelWidth, 17);
+    context.fillStyle = '#101820';
+    context.fillText(label, x + 4, labelY + 2);
+  });
+}
 function onCompressedImage(message) {
   const format = String(message.format || '').toLowerCase();
   const mime = format.includes('png') ? 'image/png' : 'image/jpeg';
@@ -232,6 +314,7 @@ function onCompressedImage(message) {
   const stamp = message.header?.stamp;
   const stampSeconds = stamp ? Number(stamp.sec) + Number(stamp.nanosec || 0) / 1e9 : 0;
   state.latestFrames.push({ src, stampSeconds, receivedAt: now });
+  renderDetectionOverlay();
   if (state.latestFrames.length > 15) state.latestFrames.shift();
   $('imageDimensions').textContent = '해상도 수신 중';
   $('liveImage').onload = () => {
@@ -354,6 +437,7 @@ async function chooseSaveFolder() {
 }
 
 function init() {
+  window.addEventListener('resize', renderDetectionOverlay);
   $('bridgeUrl').value = localStorage.getItem('safe-rover-bridge-url') || DEFAULTS.bridgeUrl;
   $('connectButton').addEventListener('click', connectRos);
   $('bridgeUrl').addEventListener('change', () => localStorage.setItem('safe-rover-bridge-url', $('bridgeUrl').value.trim()));
@@ -363,6 +447,11 @@ function init() {
   $('sampleDangerButton').addEventListener('click', () => addSampleRisk(2));
   window.setInterval(() => {
     const now = Date.now();
+    if (state.lastDetectionAt && now - state.lastDetectionAt > 1500) {
+      state.latestDetections = [];
+      state.lastDetectionAt = 0;
+      renderDetectionOverlay();
+    }
     if (state.lastPatrolAt && now - state.lastPatrolAt > 3000) {
       $('patrolState').innerHTML = '<i class="state-dot idle"></i>상태 지연';
     }

@@ -8,7 +8,7 @@ from std_msgs.msg import String
 
 
 class FieldAlarm(Node):
-    """Play a buzzer pattern when the risk level changes."""
+    """Play a buzzer pattern for every received caution or danger event."""
 
     def __init__(self):
         # ROS 토픽과 부저 패턴을 설정하고, 위험 입력과 재확인 타이머를 준비한다.
@@ -33,8 +33,7 @@ class FieldAlarm(Node):
             10,
         )
 
-        self._current_risk = None
-        self._last_alarm_level = Risk.LEVEL_NORMAL
+        self._pending_risk = None
         self._last_availability = None
         self.create_timer(0.5, self._retry_pending_alarm)
         self.create_timer(1.0, self._publish_availability)
@@ -46,23 +45,21 @@ class FieldAlarm(Node):
         # 위험 등급을 확인하고 정상 복귀 또는 새 경고 발생을 처리한다.
         level = risk.level
         if level == Risk.LEVEL_NORMAL:
-            self._current_risk = None
-            self._last_alarm_level = Risk.LEVEL_NORMAL
+            self._pending_risk = None
             return
 
         if level not in (Risk.LEVEL_CAUTION, Risk.LEVEL_DANGER):
             self.get_logger().warning('Unsupported risk level: %s' % level)
             return
 
-        self._current_risk = risk
-        if level != self._last_alarm_level:
-            self._try_alarm(risk)
+        # Vision already filters duplicate incidents, so sound for each received warning.
+        self._pending_risk = risk
+        self._try_alarm(risk)
 
     def _retry_pending_alarm(self):
         # 부저 노드가 늦게 실행된 경우, 위험이 유지되는 동안 연결을 다시 확인한다.
-        if (self._current_risk is not None and
-                self._current_risk.level != self._last_alarm_level):
-            self._try_alarm(self._current_risk)
+        if self._pending_risk is not None:
+            self._try_alarm(self._pending_risk)
 
     def _try_alarm(self, risk):
         # 부저 연결 여부에 따라 경고 패턴을 보내거나 사용할 수 없음 상태를 기록한다.
@@ -84,7 +81,7 @@ class FieldAlarm(Node):
             code = 'ALARM_DANGER'
 
         self._buzzer_pub.publish(msg)
-        self._last_alarm_level = level
+        self._pending_risk = None
         self.get_logger().warning(
             '%s: type=%s, distance=%.2f m' %
             (code, risk.type, risk.distance))

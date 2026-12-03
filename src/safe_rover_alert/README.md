@@ -6,7 +6,7 @@
 - 부저 명령: `/ros_robot_controller/set_buzzer` (`ros_robot_controller_msgs/msg/BuzzerState`)
 - 부저 상태: `/safe_rover/alarm_status` (`std_msgs/msg/String`, `READY` 또는 `ALARM_UNAVAILABLE`, 1초 주기)
 
-기본 동작은 위험 등급이 바뀔 때 한 번만 경고하는 방식입니다. 영상에서 같은 등급의 위험 메시지가 연속으로 들어와 부저가 계속 반복되는 것을 막습니다. 정상 등급이 들어오면 다음 경고를 받을 수 있도록 재설정합니다.
+Vision 쪽에서 같은 사건의 중복을 10초 동안 억제하므로, 수신한 주의·위험 메시지마다 부저를 한 번 울립니다.
 
 | 위험 등급 | 부저 패턴 | 상태 코드 |
 | --- | --- | --- |
@@ -18,9 +18,10 @@
 
 ## 실행
 
-ROS 2 워크스페이스에서 의존 패키지가 설치되어 있고 `safe_rover_interfaces`를 빌드한 뒤:
+ROS_DOMAIN_ID=27로 설정하고 rosbridge와 같은 ROS 도메인에서 실행합니다. ROS 2 워크스페이스에서 의존 패키지가 설치되어 있고 `safe_rover_interfaces`를 빌드한 뒤:
 
 ```bash
+export ROS_DOMAIN_ID=27
 ros2 run safe_rover_alert field_alarm
 ```
 
@@ -29,6 +30,7 @@ ros2 run safe_rover_alert field_alarm
 컨트롤러 부저 노드가 실행 중인 ROS 2 환경에서 아래 명령을 실행합니다.
 
 ```bash
+export ROS_DOMAIN_ID=27
 ros2 run safe_rover_alert buzzer_test
 ```
 

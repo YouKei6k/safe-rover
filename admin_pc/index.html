@@ -52,21 +52,22 @@
               <div><div class="section-kicker">LIVE MONITOR</div><h2>실시간 영상</h2></div>
               <div class="camera-tools"><span id="cameraState" class="camera-source"><span class="tiny-green"></span>카메라 토픽 대기</span><button class="icon-button" aria-label="전체 화면">⛶</button></div>
             </div>
-            <div class="video-stage">
+            <div id="videoStage" class="video-stage">
               <div class="scanline"></div>
               <div class="video-corners"><i></i><i></i><i></i><i></i></div>
               <img id="liveImage" alt="JetRover 실시간 카메라 영상" hidden />
+              <canvas id="detectionOverlay" aria-hidden="true"></canvas>
               <div id="videoPlaceholder" class="video-center">
                 <div class="camera-glyph"><span></span></div>
                 <strong>영상 연결 대기</strong>
-              <p>기본 카메라 토픽은 /image_raw/compressed 입니다</p>
+              <p>기본 카메라 토픽은 /depth_cam/rgb/image_raw/compressed 입니다</p>
               </div>
               <div class="video-top-left"><span class="live-indicator"></span>LIVE <span class="video-divider">/</span> CAM 01</div>
               <div class="video-top-right">ROS 2 CAMERA</div>
               <div class="video-bottom-left"><span id="imageDimensions">해상도 --</span><span id="imageRate">FPS --</span></div>
               <div class="video-bottom-right">SAFE ROVER · JETROVER</div>
             </div>
-            <div class="camera-footer"><span><b class="legend-box person"></b>작업자</span><span><b class="legend-box machine"></b>중장비</span><span><b class="legend-box ppe"></b>보호구</span><span class="camera-footer-note">감지 상자는 Vision 토픽 연동 후 표시</span></div>
+            <div class="camera-footer"><span><b class="legend-box person"></b>작업자</span><span><b class="legend-box machine"></b>중장비</span><span><b class="legend-box ppe"></b>보호구</span><span class="camera-footer-note">감지 상자: Vision 탐지 토픽 · 미착용 빨강</span></div>
           </section>
 
           <section class="risk-panel panel">

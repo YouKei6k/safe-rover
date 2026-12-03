@@ -16,16 +16,17 @@ npm.cmd run dev
 
 ## ROS 연결
 
-화면 위쪽 주소를 JetRover의 rosbridge 주소로 설정하고 **ROS 연결**을 누릅니다. 기본값은 `ws://192.168.0.9:9090`입니다. IP가 바뀌면 수정합니다. JetRover ROS 2 환경에서 rosbridge 서버가 실행 중이어야 합니다.
+화면 위쪽 주소를 JetRover의 rosbridge 주소로 설정하고 **ROS 연결**을 누릅니다. 기본값은 `ws://192.168.0.9:9090`입니다. IP가 바뀌면 수정합니다. rosbridge와 부저 노드는 `ROS_DOMAIN_ID=27`로 실행합니다. 카메라·위험·탐지 퍼블리셔도 같은 도메인으로 맞춰야 합니다.
 
 | 토픽 | 메시지 형식 | 용도 |
 | --- | --- | --- |
 | `/safe_rover/risk` | `safe_rover_interfaces/msg/Risk` | 현재 위험 표시와 기록 |
 | `/safe_rover/status` | `safe_rover_interfaces/msg/PatrolStatus` | 순찰 상태와 지점 |
 | `/safe_rover/alarm_status` | `std_msgs/msg/String` | `READY` / `ALARM_UNAVAILABLE` 상태 |
+| `/safe_rover/detections` | `safe_rover_interfaces/msg/DetectionArray` | 영상 위 감지 상자 표시 |
 | `/depth_cam/rgb/image_raw/compressed` | `sensor_msgs/msg/CompressedImage` | 영상 표시 및 위험 순간 캡처 |
 
-카메라 토픽은 팀에서 확인한 `/depth_cam/rgb/image_raw/compressed`로 설정했습니다. 영상은 전송량을 줄이기 위해 약 10 FPS로 받습니다.
+카메라 토픽은 `/depth_cam/rgb/image_raw/compressed`이며, `/safe_rover/detections` 메시지의 640×360 좌표를 영상 위에 겹쳐 표시합니다. `no_helmet`, `no_vest` 상자는 빨간색입니다.
 
 ## 위험 기록 및 파일 저장
 
