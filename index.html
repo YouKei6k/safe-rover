@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0e1822" />
+    <title>SAFE ROVER 관리자</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="rail" aria-label="주 메뉴">
+        <div class="brand-mark" aria-label="SAFE ROVER">S<span>R</span></div>
+        <div class="rail-rule"></div>
+        <button class="rail-button active" aria-label="관제 화면" title="관제 화면">▦</button>
+        <button class="rail-button" aria-label="위험 기록" title="위험 기록">≡</button>
+        <div class="rail-bottom"><span class="rail-dot"></span><span>v0.2</span></div>
+      </aside>
+
+      <main class="workspace">
+        <header class="topbar">
+          <div class="title-group">
+            <div class="eyebrow">CONSTRUCTION SAFETY MONITORING</div>
+            <h1>현장 관제</h1>
+          </div>
+          <div class="topbar-right">
+            <span id="connectionBadge" class="preview-pill"><span class="pill-dot"></span>ROS 연결 전</span>
+            <div class="site-chip"><span class="site-icon">⌖</span><span><small>시연 현장</small><strong>SAFE ROVER TEST SITE</strong></span></div>
+            <div class="operator"><span class="operator-avatar">관</span><span><small>관리자</small><strong>운영자</strong></span></div>
+          </div>
+        </header>
+
+        <section class="connection-bar panel" aria-label="ROS 연결 설정">
+          <div class="connection-field"><label for="bridgeUrl">rosbridge 주소</label><input id="bridgeUrl" value="ws://192.168.0.9:9090" autocomplete="url" /></div>
+          <button id="connectButton" class="connect-button">ROS 연결</button>
+          <span id="connectionMessage" class="connection-message">JetRover에서 rosbridge 서버를 실행한 뒤 연결하세요.</span>
+          <button id="chooseFolderButton" class="folder-button">저장 폴더 선택</button>
+          <span id="folderState" class="folder-state">폴더 미선택</span>
+        </section>
+
+        <section class="status-strip" aria-label="로봇 상태">
+          <div class="status-main"><span class="status-icon">◉</span><span><small>ROS 연결</small><strong id="robotConnection">연결 대기</strong></span></div>
+          <div class="status-item"><span class="status-label">순찰 상태</span><strong id="patrolState"><i class="state-dot idle"></i>상태 대기</strong></div>
+          <div class="status-item"><span class="status-label">현재 지점</span><strong id="currentPoint">--</strong></div>
+          <div class="status-item"><span class="status-label">마지막 상태 수신</span><strong id="lastStatusTime">--:--:--</strong></div>
+          <div class="strip-note">로봇 상태는 /safe_rover/status에서 수신</div>
+        </section>
+
+        <div class="dashboard-grid">
+          <section class="camera-panel panel">
+            <div class="panel-heading">
+              <div><div class="section-kicker">LIVE MONITOR</div><h2>실시간 영상</h2></div>
+              <div class="camera-tools"><span id="cameraState" class="camera-source"><span class="tiny-green"></span>카메라 토픽 대기</span><button class="icon-button" aria-label="전체 화면">⛶</button></div>
+            </div>
+            <div class="video-stage">
+              <div class="scanline"></div>
+              <div class="video-corners"><i></i><i></i><i></i><i></i></div>
+              <img id="liveImage" alt="JetRover 실시간 카메라 영상" hidden />
+              <div id="videoPlaceholder" class="video-center">
+                <div class="camera-glyph"><span></span></div>
+                <strong>영상 연결 대기</strong>
+              <p>기본 카메라 토픽은 /image_raw/compressed 입니다</p>
+              </div>
+              <div class="video-top-left"><span class="live-indicator"></span>LIVE <span class="video-divider">/</span> CAM 01</div>
+              <div class="video-top-right">ROS 2 CAMERA</div>
+              <div class="video-bottom-left"><span id="imageDimensions">해상도 --</span><span id="imageRate">FPS --</span></div>
+              <div class="video-bottom-right">SAFE ROVER · JETROVER</div>
+            </div>
+            <div class="camera-footer"><span><b class="legend-box person"></b>작업자</span><span><b class="legend-box machine"></b>중장비</span><span><b class="legend-box ppe"></b>보호구</span><span class="camera-footer-note">감지 상자는 Vision 토픽 연동 후 표시</span></div>
+          </section>
+
+          <section class="risk-panel panel">
+            <div class="panel-heading">
+              <div><div class="section-kicker">CURRENT ALERT</div><h2>위험 감지 현황</h2></div>
+              <span id="riskReceiveBadge" class="waiting-badge"><span></span>수신 대기</span>
+            </div>
+            <div id="riskSummary" class="risk-summary neutral">
+              <div class="risk-emblem">!</div>
+              <div><small>현재 위험 등급</small><strong id="riskLevelText">수신 대기</strong><p id="riskDescription">위험 메시지가 아직 없습니다</p></div>
+              <span id="riskLevelCode" class="risk-level-label">--</span>
+            </div>
+            <div class="risk-details">
+              <div><span>위험 유형</span><strong id="riskType">--</strong></div>
+              <div><span>작업자–중장비 거리</span><strong id="riskDistance">-- m</strong></div>
+              <div><span>발생 시각</span><strong id="riskTime">--:--:--</strong></div>
+              <div><span>순찰 지점</span><strong id="riskPoint">--</strong></div>
+            </div>
+            <div class="alert-device-card">
+              <div class="beacon-icon"><span></span></div>
+              <div class="device-copy"><small>현장 부저 상태</small><strong id="alarmState">상태 수신 대기</strong><span id="alarmDetail">/safe_rover/alarm_status · 1초 주기</span></div>
+              <span id="alarmStateBadge" class="device-state">대기</span>
+            </div>
+            <div class="safety-note"><span>i</span><p>READY는 부저 제어 토픽 연결 상태를 뜻합니다. 실제 소리 출력은 하드웨어 시험으로 확인해야 합니다.</p></div>
+          </section>
+
+          <section class="events-panel panel">
+            <div class="panel-heading events-heading">
+              <div><div class="section-kicker">RECENT EVENTS</div><h2>위험 기록</h2></div>
+              <div class="event-actions"><button id="sampleCautionButton" class="sample-button">샘플 주의</button><button id="sampleDangerButton" class="sample-button">샘플 위험</button><span id="recordCount" class="record-count">0건</span><button id="exportButton" class="export-button" disabled>CSV 내보내기 <span>↗</span></button></div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>구분</th><th>발생 시각</th><th>위험 등급</th><th>유형</th><th>거리</th><th>지점</th><th>캡처</th></tr></thead>
+                <tbody id="eventRows"><tr class="empty-row"><td colspan="7"><span class="empty-icon">≡</span><strong>저장된 위험 기록이 없습니다</strong><small>Risk 메시지를 받으면 여기에 기록됩니다</small></td></tr></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="controls-panel panel">
+            <div class="panel-heading">
+              <div><div class="section-kicker">PATROL CONTROL</div><h2>순찰 제어</h2></div>
+              <span class="control-lock">명령 규격 확인 중</span>
+            </div>
+            <p class="control-description">화면은 준비했으며 ROS 제어 인터페이스가 합의되면 연결합니다.</p>
+            <div class="control-buttons"><button class="start-button" disabled><span>▶</span> 순찰 시작</button><button disabled>Ⅱ 일시 정지</button><button disabled>↻ 재개</button></div>
+            <div class="control-foot"><span><i class="state-dot idle"></i><span id="controlStatusText">현재 상태: 대기</span></span><span>제어 명령 미연결</span></div>
+          </section>
+        </div>
+
+        <footer class="app-footer"><span>SAFE ROVER <b>·</b> AI 기반 공사장 안전관리 보조 로봇</span><span>관리자 프로그램 <b>·</b> ROSBridge / roslibjs</span></footer>
+      </main>
+    </div>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
