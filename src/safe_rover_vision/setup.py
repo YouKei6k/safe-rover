@@ -15,8 +15,8 @@ setup(
     zip_safe=True,
     maintainer='ubuntu',
     maintainer_email='bethe0000@gmail.com',
-    description='TODO: Package description',
-    license='TODO: License declaration',
+    description='SAFE ROVER vision: YOLO(ONNX) detection',
+    license='MIT',
     extras_require={
         'test': [
             'pytest',
@@ -24,6 +24,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
+            'detector = safe_rover_vision.detector_node:main',
         ],
     },
 )

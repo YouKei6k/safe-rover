@@ -1,0 +1,135 @@
+"""F-01 AI 객체 탐지 노드.
+
+카메라 컬러 영상 -> YOLO(ONNX) -> /safe_rover/detections (DetectionArray)
+
+실행:
+  ros2 run safe_rover_vision detector
+  ros2 run safe_rover_vision detector --ros-args -p model_path:=/home/ubuntu/share/tmp/saferover_models/ppe_320.onnx
+
+아직 하지 않은 것 (다음 단계):
+  - position / has_position : 깊이로 3차원 위치 계산 (F-03)
+  - ppe_status              : 보호구 판정 (F-02)
+"""
+import time
+
+import cv2
+import rclpy
+from cv_bridge import CvBridge
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import CompressedImage, Image
+
+from safe_rover_interfaces.msg import Detection, DetectionArray
+
+from .yolo_onnx import YoloOnnx
+
+# 모델 클래스 이름 -> 인터페이스 class_name (12/4 인터페이스 검토에서 확정, 파라미터로 바꿀 수 있음)
+DEFAULT_CLASS_MAP = [
+    'Person:person',
+    'Hardhat:helmet',
+    'NO-Hardhat:no_helmet',
+    'Safety Vest:vest',
+    'NO-Safety Vest:no_vest',
+    'machinery:excavator',
+]
+
+COLORS = {'person': (255, 200, 0), 'helmet': (0, 200, 0), 'vest': (0, 200, 0),
+          'no_helmet': (0, 0, 255), 'no_vest': (0, 0, 255), 'excavator': (0, 200, 255)}
+
+
+class DetectorNode(Node):
+    def __init__(self):
+        super().__init__('safe_rover_detector')
+        self.declare_parameter('model_path', '/home/ubuntu/share/tmp/saferover_models/ppe_v2_320.onnx')
+        self.declare_parameter('image_topic', '/depth_cam/rgb/image_raw')
+        self.declare_parameter('conf', 0.5)              # 신뢰도 기준 (F-01 초안 0.5)
+        self.declare_parameter('iou', 0.45)              # 겹침 제거 기준
+        self.declare_parameter('threads', 3)             # onnxruntime 스레드
+        self.declare_parameter('class_map', DEFAULT_CLASS_MAP)
+        self.declare_parameter('publish_debug_image', False)   # 상자 그린 영상(jpg) 발행 여부
+        self.declare_parameter('camera_timeout', 3.0)    # 이 시간(초) 동안 영상이 없으면 경고 (CAMERA_LOST)
+
+        g = lambda n: self.get_parameter(n).value  # noqa: E731
+        self.class_map = dict(s.split(':', 1) for s in g('class_map'))
+        self.camera_timeout = float(g('camera_timeout'))
+        self.debug = bool(g('publish_debug_image'))
+
+        self.yolo = YoloOnnx(g('model_path'), g('conf'), g('iou'), g('threads'))
+        self.get_logger().info('모델: {} (입력 {}), 클래스: {}'.format(
+            g('model_path'), self.yolo.size, list(self.yolo.names.values())))
+
+        self.bridge = CvBridge()
+        self.latest = None            # 가장 최근 영상 메시지 (처리 전)
+        self.last_rx = time.time()
+        self.lost_warned = False
+        self.n_done, self.t_stat = 0, time.time()
+
+        self.pub = self.create_publisher(DetectionArray, '/safe_rover/detections', 10)
+        self.dbg_pub = self.create_publisher(CompressedImage, '/safe_rover/detections/image/compressed', 1) \
+            if self.debug else None
+        self.create_subscription(Image, g('image_topic'), self.on_image, qos_profile_sensor_data)
+        self.create_timer(0.02, self.step)          # 새 영상이 있을 때만 추론 (가장 최근 1장만)
+        self.get_logger().info('영상 대기: {}'.format(g('image_topic')))
+
+    def on_image(self, msg):
+        self.latest = msg
+        self.last_rx = time.time()
+        if self.lost_warned:
+            self.get_logger().info('영상 다시 수신')
+            self.lost_warned = False
+
+    def step(self):
+        if self.latest is None:
+            if time.time() - self.last_rx > self.camera_timeout and not self.lost_warned:
+                self.get_logger().warn('CAMERA_LOST: {:.0f}초 동안 영상 없음'.format(self.camera_timeout))
+                self.lost_warned = True
+            return
+        msg, self.latest = self.latest, None
+        frame = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
+        dets = self.yolo.detect(frame)
+
+        out = DetectionArray()
+        out.header = msg.header                     # 영상 시각·좌표계 그대로 (깊이와 맞출 때 필요)
+        for name, conf, x1, y1, x2, y2 in dets:
+            d = Detection()
+            d.class_name = self.class_map.get(name, name)
+            d.confidence = conf
+            d.x_min, d.y_min, d.x_max, d.y_max = x1, y1, x2, y2
+            d.has_position = False                  # F-03에서 채움
+            d.ppe_status = ''                       # F-02에서 채움
+            out.detections.append(d)
+        self.pub.publish(out)
+
+        if self.dbg_pub is not None:
+            for d in out.detections:
+                c = COLORS.get(d.class_name, (200, 200, 200))
+                cv2.rectangle(frame, (d.x_min, d.y_min), (d.x_max, d.y_max), c, 2)
+                cv2.putText(frame, '{} {:.2f}'.format(d.class_name, d.confidence), (d.x_min, max(12, d.y_min - 4)),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, c, 1)
+            img = CompressedImage()
+            img.header, img.format = msg.header, 'jpeg'
+            img.data = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
+            self.dbg_pub.publish(img)
+
+        self.n_done += 1
+        if time.time() - self.t_stat >= 10.0:
+            self.get_logger().info('처리 {:.1f} FPS, 마지막 탐지 {}개'.format(
+                self.n_done / (time.time() - self.t_stat), len(dets)))
+            self.n_done, self.t_stat = 0, time.time()
+
+
+def main():
+    rclpy.init()
+    node = DetectorNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
