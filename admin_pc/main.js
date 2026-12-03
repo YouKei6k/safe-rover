@@ -1,0 +1,378 @@
+import * as ROSLIB from 'roslib';
+
+const DEFAULTS = {
+  bridgeUrl: 'ws://192.168.0.9:9090',
+  riskTopic: '/safe_rover/risk',
+  statusTopic: '/safe_rover/status',
+  alarmTopic: '/safe_rover/alarm_status',
+  imageTopic: '/depth_cam/rgb/image_raw/compressed',
+};
+const STORAGE_KEY = 'safe-rover-admin-events-v1';
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  ros: null,
+  topics: [],
+  latestPatrol: null,
+  latestRisk: null,
+  latestFrames: [],
+  lastFrameAt: 0,
+  lastPatrolAt: 0,
+  lastAlarmAt: 0,
+  alarmStatus: null,
+  lastAlarmStatus: null,
+  directoryHandle: null,
+  events: loadEvents(),
+  lastLoggedRisk: null,
+  lastLoggedAt: 0,
+  frameCount: 0,
+};
+
+function loadEvents() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+    return Array.isArray(saved) ? saved.slice(0, 250) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveEvents() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.events.slice(0, 250)));
+  } catch {
+    setConnectionMessage('브라우저 저장 공간이 부족해 기록을 저장하지 못했습니다. CSV로 내보내세요.');
+  }
+  renderEvents();
+}
+
+function setConnectionMessage(message) {
+  $('connectionMessage').textContent = message;
+}
+
+function setRosConnected(connected) {
+  $('robotConnection').textContent = connected ? '연결됨' : '연결 끊김';
+  $('connectionBadge').classList.toggle('connected', connected);
+  $('connectionBadge').innerHTML = `<span class="pill-dot"></span>${connected ? 'ROS 연결됨' : 'ROS 연결 전'}`;
+  $('connectButton').textContent = connected ? '연결 해제' : 'ROS 연결';
+}
+
+function stampToDate(stamp) {
+  if (stamp && Number(stamp.sec)) {
+    return new Date(Number(stamp.sec) * 1000 + Number(stamp.nanosec || 0) / 1e6);
+  }
+  return new Date();
+}
+
+function displayTime(date) {
+  return date.toLocaleTimeString('ko-KR', { hour12: false });
+}
+
+function riskLevel(level) {
+  if (Number(level) === 1) return { label: '주의', code: 'CAUTION', className: 'caution' };
+  if (Number(level) === 2) return { label: '위험', code: 'DANGER', className: 'danger' };
+  return { label: '정상', code: 'NORMAL', className: 'normal' };
+}
+
+function onPatrolStatus(message) {
+  state.latestPatrol = message;
+  state.lastPatrolAt = Date.now();
+  const names = ['대기', '순찰 중', '일시 정지', '완료', '오류'];
+  const name = names[Number(message.state)] || `알 수 없음 (${message.state})`;
+  $('patrolState').innerHTML = `<i class="state-dot ${Number(message.state) === 1 ? 'active' : Number(message.state) === 4 ? 'danger-dot' : 'idle'}"></i>${name}`;
+  $('currentPoint').textContent = message.current_point || '--';
+  $('controlStatusText').textContent = `현재 상태: ${name}`;
+  $('lastStatusTime').textContent = displayTime(new Date());
+}
+
+function onRisk(message, { sample = false } = {}) {
+  const level = riskLevel(message.level);
+  const receivedAt = stampToDate(message.header?.stamp);
+  const previousRisk = state.latestRisk;
+  state.latestRisk = message;
+  if (Number(message.level) === 0) {
+    $('riskSummary').className = 'risk-summary neutral';
+    $('riskLevelText').textContent = '정상';
+    $('riskDescription').textContent = '현재 위험 메시지가 없습니다';
+    $('riskLevelCode').textContent = 'NORMAL';
+    $('riskReceiveBadge').innerHTML = '<span></span>정상 수신';
+    $('riskType').textContent = '--';
+    $('riskDistance').textContent = '-- m';
+    $('riskTime').textContent = displayTime(receivedAt);
+    $('riskPoint').textContent = state.latestPatrol?.current_point || '--';
+    return;
+  }
+
+  $('riskSummary').className = `risk-summary ${level.className}`;
+  $('riskLevelText').textContent = level.label;
+  $('riskDescription').textContent = message.description || '위험 이벤트를 수신했습니다';
+  $('riskLevelCode').textContent = level.code;
+  $('riskReceiveBadge').innerHTML = `<span></span>${level.label} 감지`;
+  $('riskType').textContent = message.type || '--';
+  $('riskDistance').textContent = Number(message.distance) >= 0 ? `${Number(message.distance).toFixed(2)} m` : '-- m';
+  $('riskTime').textContent = displayTime(receivedAt);
+  $('riskPoint').textContent = state.latestPatrol?.current_point || '--';
+  if (sample) state.latestRisk = previousRisk;
+
+  const key = `${sample ? 'sample|' : ''}${message.level}|${message.type}|${message.description}|${state.latestPatrol?.current_point || ''}`;
+  const now = Date.now();
+  if (key === state.lastLoggedRisk && now - state.lastLoggedAt < 2000) return;
+  state.lastLoggedRisk = key;
+  state.lastLoggedAt = now;
+  const event = {
+    id: crypto.randomUUID(), kind: '위험', timestamp: receivedAt.toISOString(), level: level.label,
+    type: message.type || '', distance: Number(message.distance),
+    point: state.latestPatrol?.current_point || '',
+    robotImagePath: message.image_path || '', pcImagePath: '', description: message.description || '',
+    source: sample ? '샘플' : 'ROS 2',
+  };
+  state.events.unshift(event);
+  saveEvents();
+  if (!sample) {
+    saveRiskCapture(event, message.header?.stamp).catch((error) => {
+      console.warn('위험 순간 캡처를 저장하지 못했습니다.', error);
+      updateEvent(event.id, { pcImagePath: '저장 실패' });
+    });
+  }
+}
+
+function onAlarmStatus(message) {
+  const status = String(message.data || '').trim();
+  state.alarmStatus = status;
+  state.lastAlarmAt = Date.now();
+  if (status === 'READY') {
+    $('alarmState').textContent = 'READY · 부저 노드 연결';
+    $('alarmStateBadge').textContent = '사용 가능';
+    $('alarmStateBadge').className = 'device-state ready';
+  } else if (status === 'ALARM_UNAVAILABLE') {
+    $('alarmState').textContent = 'ALARM_UNAVAILABLE';
+    $('alarmStateBadge').textContent = '확인 필요';
+    $('alarmStateBadge').className = 'device-state unavailable';
+    if (state.lastAlarmStatus !== 'ALARM_UNAVAILABLE') {
+      const risk = state.latestRisk;
+      const alarmEvent = {
+        id: crypto.randomUUID(), kind: '부저 상태', timestamp: new Date().toISOString(),
+        level: risk && Number(risk.level) > 0 ? riskLevel(risk.level).label : '',
+        type: risk?.type || '', distance: risk ? Number(risk.distance) : -1,
+        point: state.latestPatrol?.current_point || '', robotImagePath: risk?.image_path || '',
+        pcImagePath: '', description: '부저 제어 노드를 사용할 수 없습니다.', source: 'ALARM_UNAVAILABLE',
+      };
+      state.events.unshift(alarmEvent);
+      saveEvents();
+    }
+  } else {
+    $('alarmState').textContent = status ? `알 수 없는 상태: ${status}` : '상태 수신 대기';
+    $('alarmStateBadge').textContent = '확인 필요';
+    $('alarmStateBadge').className = 'device-state unavailable';
+  }
+  state.lastAlarmStatus = status;
+}
+
+function subscribe(topicName, messageType, callback, options = {}) {
+  const topic = new ROSLIB.Topic({ ros: state.ros, name: topicName, messageType, ...options });
+  topic.subscribe(callback);
+  state.topics.push(topic);
+  return topic;
+}
+
+function connectRos() {
+  if (state.ros) {
+    state.topics.forEach((topic) => topic.unsubscribe());
+    state.topics = [];
+    state.ros.close();
+    state.ros = null;
+    setRosConnected(false);
+    setConnectionMessage('ROS 연결을 해제했습니다.');
+    return;
+  }
+
+  const url = $('bridgeUrl').value.trim();
+  if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
+    setConnectionMessage('주소는 ws:// 또는 wss://로 시작해야 합니다.');
+    return;
+  }
+
+  state.ros = new ROSLIB.Ros({ url });
+  setConnectionMessage(`${url}에 연결을 시도합니다.`);
+  state.ros.on('connection', () => {
+    setRosConnected(true);
+    setConnectionMessage('연결 성공. ROS 토픽을 구독하고 있습니다.');
+    subscribe(DEFAULTS.riskTopic, 'safe_rover_interfaces/msg/Risk', onRisk);
+    subscribe(DEFAULTS.statusTopic, 'safe_rover_interfaces/msg/PatrolStatus', onPatrolStatus);
+    subscribe(DEFAULTS.alarmTopic, 'std_msgs/msg/String', onAlarmStatus);
+    subscribe(DEFAULTS.imageTopic, 'sensor_msgs/msg/CompressedImage', onCompressedImage,
+      { throttle_rate: 100, queue_length: 1, queue_size: 1 });
+  });
+  state.ros.on('error', (error) => {
+    setConnectionMessage(`ROSBridge 연결 오류: ${error?.message || '서버 또는 네트워크를 확인하세요.'}`);
+  });
+  state.ros.on('close', () => {
+    setRosConnected(false);
+    setConnectionMessage('ROSBridge 연결이 끊겼습니다. 서버와 네트워크를 확인하세요.');
+    state.ros = null;
+    state.topics = [];
+  });
+}
+
+function onCompressedImage(message) {
+  const format = String(message.format || '').toLowerCase();
+  const mime = format.includes('png') ? 'image/png' : 'image/jpeg';
+  const src = `data:${mime};base64,${message.data}`;
+  $('liveImage').src = src;
+  $('liveImage').hidden = false;
+  $('videoPlaceholder').hidden = true;
+  $('cameraState').innerHTML = '<span class="tiny-green connected-dot"></span>영상 수신 중';
+  const now = Date.now();
+  if (state.lastFrameAt) {
+    const fps = 1000 / (now - state.lastFrameAt);
+    $('imageRate').textContent = `FPS ${fps.toFixed(1)}`;
+  }
+  state.lastFrameAt = now;
+  state.frameCount += 1;
+  const stamp = message.header?.stamp;
+  const stampSeconds = stamp ? Number(stamp.sec) + Number(stamp.nanosec || 0) / 1e9 : 0;
+  state.latestFrames.push({ src, stampSeconds, receivedAt: now });
+  if (state.latestFrames.length > 15) state.latestFrames.shift();
+  $('imageDimensions').textContent = '해상도 수신 중';
+  $('liveImage').onload = () => {
+    $('imageDimensions').textContent = `해상도 ${$('liveImage').naturalWidth}×${$('liveImage').naturalHeight}`;
+  };
+}
+
+function selectFrame(riskStamp) {
+  const recentFrames = state.latestFrames.filter((frame) => Date.now() - frame.receivedAt <= 2000);
+  if (!recentFrames.length) return null;
+  const target = riskStamp ? Number(riskStamp.sec) + Number(riskStamp.nanosec || 0) / 1e9 : 0;
+  if (!target) return recentFrames[recentFrames.length - 1];
+  return recentFrames.reduce((best, frame) => {
+    if (!frame.stampSeconds) return best;
+    return !best || Math.abs(frame.stampSeconds - target) < Math.abs(best.stampSeconds - target) ? frame : best;
+  }, null) || recentFrames[recentFrames.length - 1];
+}
+
+async function imageDataToJpeg(dataUrl) {
+  const image = new Image();
+  image.src = dataUrl;
+  await image.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  canvas.getContext('2d').drawImage(image, 0, 0);
+  return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('JPG 변환 실패')), 'image/jpeg', 0.92));
+}
+
+async function saveRiskCapture(event, riskStamp) {
+  if (!state.directoryHandle) {
+    updateEvent(event.id, { pcImagePath: '저장 폴더 미선택' });
+    return;
+  }
+  const frame = selectFrame(riskStamp);
+  if (!frame) {
+    updateEvent(event.id, { pcImagePath: '카메라 프레임 없음' });
+    return;
+  }
+  const jpeg = await imageDataToJpeg(frame.src);
+  const filename = `safe_rover_${event.timestamp.replace(/[-:.TZ]/g, '').slice(0, 14)}_${event.id.slice(0, 8)}.jpg`;
+  const fileHandle = await state.directoryHandle.getFileHandle(filename, { create: true });
+  const writable = await fileHandle.createWritable();
+  await writable.write(jpeg);
+  await writable.close();
+  updateEvent(event.id, { pcImagePath: `${state.directoryHandle.name}/${filename}` });
+}
+
+function updateEvent(id, changes) {
+  const event = state.events.find((item) => item.id === id);
+  if (event) Object.assign(event, changes);
+  saveEvents();
+}
+
+function addSampleRisk(level) {
+  const point = state.latestPatrol?.current_point || 'P1';
+  const message = {
+    header: { stamp: { sec: Math.floor(Date.now() / 1000), nanosec: 0 } },
+    level,
+    type: 'PROXIMITY',
+    distance: level === 2 ? 0.42 : 1.25,
+    image_path: '',
+    description: level === 2 ? '작업자와 중장비 거리 0.42m 접근.' : '작업자와 중장비가 주의 거리 안에 있습니다.',
+  };
+  onRisk(message, { sample: true });
+  $('connectionMessage').textContent = '샘플 기록입니다. 실제 ROS 데이터는 수신하지 않았습니다.';
+}
+
+function renderEvents() {
+  const rows = $('eventRows');
+  $('recordCount').textContent = `${state.events.length}건`;
+  $('exportButton').disabled = state.events.length === 0;
+  if (!state.events.length) {
+    rows.innerHTML = '<tr class="empty-row"><td colspan="7"><span class="empty-icon">≡</span><strong>저장된 위험 기록이 없습니다</strong><small>Risk 메시지를 받으면 여기에 기록됩니다</small></td></tr>';
+    return;
+  }
+  rows.innerHTML = state.events.slice(0, 30).map((event) => {
+    const time = displayTime(new Date(event.timestamp));
+    const badgeClass = event.level === '위험' ? 'danger' : event.level === '주의' ? 'caution' : '';
+    const capture = event.pcImagePath || event.robotImagePath || '없음';
+    return `<tr><td>${escapeHtml(event.kind || '위험')}</td><td>${escapeHtml(time)}</td><td><span class="level-tag ${badgeClass}">${escapeHtml(event.level || '--')}</span></td><td>${escapeHtml(event.type || event.source || '--')}</td><td>${Number(event.distance) >= 0 ? `${Number(event.distance).toFixed(2)} m` : '--'}</td><td>${escapeHtml(event.point || '--')}</td><td title="${escapeHtml(capture)}">${escapeHtml(shorten(capture, 24))}</td></tr>`;
+  }).join('');
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+}
+
+function shorten(value, maxLength) {
+  return value.length > maxLength ? `${value.slice(0, maxLength - 1)}…` : value;
+}
+
+function exportCsv() {
+  const header = ['구분', '발생시각', '위험등급', '유형', '거리(m)', '순찰지점', '로봇캡처경로', 'PC캡처경로', '설명', '출처'];
+  const lines = [header, ...state.events.map((event) => [
+    event.kind, event.timestamp, event.level, event.type,
+    Number(event.distance) >= 0 ? Number(event.distance).toFixed(2) : '',
+    event.point, event.robotImagePath, event.pcImagePath, event.description, event.source,
+  ])].map((row) => row.map((value) => `"${String(value ?? '').replaceAll('"', '""')}"`).join(','));
+  const blob = new Blob(['\uFEFF', lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = `safe_rover_events_${new Date().toISOString().slice(0, 10)}.csv`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+async function chooseSaveFolder() {
+  if (!window.showDirectoryPicker) {
+    setConnectionMessage('이 Chrome 환경은 폴더 선택 저장을 지원하지 않습니다. 최신 Chrome을 사용하세요.');
+    return;
+  }
+  try {
+    state.directoryHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    $('folderState').textContent = `${state.directoryHandle.name} 선택됨`;
+    setConnectionMessage('위험 이벤트의 최근 영상 프레임을 JPG로 선택 폴더에 저장합니다.');
+  } catch (error) {
+    if (error.name !== 'AbortError') setConnectionMessage(`폴더 선택 실패: ${error.message}`);
+  }
+}
+
+function init() {
+  $('bridgeUrl').value = localStorage.getItem('safe-rover-bridge-url') || DEFAULTS.bridgeUrl;
+  $('connectButton').addEventListener('click', connectRos);
+  $('bridgeUrl').addEventListener('change', () => localStorage.setItem('safe-rover-bridge-url', $('bridgeUrl').value.trim()));
+  $('chooseFolderButton').addEventListener('click', chooseSaveFolder);
+  $('exportButton').addEventListener('click', exportCsv);
+  $('sampleCautionButton').addEventListener('click', () => addSampleRisk(1));
+  $('sampleDangerButton').addEventListener('click', () => addSampleRisk(2));
+  window.setInterval(() => {
+    const now = Date.now();
+    if (state.lastPatrolAt && now - state.lastPatrolAt > 3000) {
+      $('patrolState').innerHTML = '<i class="state-dot idle"></i>상태 지연';
+    }
+    if (state.lastAlarmAt && now - state.lastAlarmAt > 3000) {
+      $('alarmState').textContent = '상태 수신 끊김';
+      $('alarmStateBadge').textContent = '연결 확인';
+      $('alarmStateBadge').className = 'device-state unavailable';
+    }
+  }, 1000);
+  renderEvents();
+}
+
+init();

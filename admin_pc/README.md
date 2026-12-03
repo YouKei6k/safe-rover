@@ -1,0 +1,42 @@
+# SAFE ROVER 관리자 프로그램
+
+브라우저 화면에서 `roslibjs`로 rosbridge WebSocket에 연결합니다. 화면은 ROS 위험·순찰·부저 상태와 압축 영상을 받고, 이벤트 기록을 PC에 저장할 수 있습니다.
+
+## Windows에서 실행
+
+PowerShell에서 저장소의 `admin_pc` 폴더로 이동해 아래 명령을 차례로 실행합니다. PowerShell 실행 정책 때문에 `npm` 대신 `npm.cmd`를 사용합니다.
+
+```powershell
+cd C:\Users\COMPUTER\Documents\Codex\safe-rover\admin_pc
+npm.cmd install
+npm.cmd run dev
+```
+
+터미널에 표시된 `http://127.0.0.1:5173` 주소를 Chrome에서 엽니다. 화면을 보는 동안 개발 서버 터미널을 열어둡니다. ROS 노드가 아직 준비되지 않아도 **샘플 주의**, **샘플 위험** 버튼으로 화면과 기록을 미리 볼 수 있습니다. 샘플은 로봇에서 수신한 실제 데이터가 아닙니다.
+
+## ROS 연결
+
+화면 위쪽 주소를 JetRover의 rosbridge 주소로 설정하고 **ROS 연결**을 누릅니다. 기본값은 `ws://192.168.0.9:9090`입니다. IP가 바뀌면 수정합니다. JetRover ROS 2 환경에서 rosbridge 서버가 실행 중이어야 합니다.
+
+| 토픽 | 메시지 형식 | 용도 |
+| --- | --- | --- |
+| `/safe_rover/risk` | `safe_rover_interfaces/msg/Risk` | 현재 위험 표시와 기록 |
+| `/safe_rover/status` | `safe_rover_interfaces/msg/PatrolStatus` | 순찰 상태와 지점 |
+| `/safe_rover/alarm_status` | `std_msgs/msg/String` | `READY` / `ALARM_UNAVAILABLE` 상태 |
+| `/depth_cam/rgb/image_raw/compressed` | `sensor_msgs/msg/CompressedImage` | 영상 표시 및 위험 순간 캡처 |
+
+카메라 토픽은 팀에서 확인한 `/depth_cam/rgb/image_raw/compressed`로 설정했습니다. 영상은 전송량을 줄이기 위해 약 10 FPS로 받습니다.
+
+## 위험 기록 및 파일 저장
+
+- 이벤트 기록은 Chrome 프로필의 로컬 저장소에 보관됩니다.
+- **CSV 내보내기**는 기록을 CSV로 다운로드합니다.
+- **저장 폴더 선택**에서 폴더를 고르면, 위험 메시지 시각과 가장 가까운 최근 압축 영상 프레임을 JPG로 저장합니다.
+- 캡처 경로에는 선택한 폴더 이름과 파일명이 기록됩니다. 브라우저 보안상 PC의 절대 경로는 읽지 않습니다.
+- Chrome을 다시 열면 저장 폴더를 다시 선택해야 할 수 있습니다.
+
+## 부저 상태 및 제어 범위
+
+`field_alarm.py`는 `/safe_rover/alarm_status`에 매초 `READY` 또는 `ALARM_UNAVAILABLE`을 발행합니다. 현재 `READY`는 부저 ROS 토픽에 구독자가 있음을 뜻하며, 실제 부저 회로가 정상 작동한다는 보장은 아닙니다. 실제 소리는 하드웨어 시험으로 확인해야 합니다.
+
+주의는 짧게 2회, 위험은 길게 3회 울립니다. 순찰 명령 인터페이스는 `/safe_rover/patrol` 액션(취소로 정지)과 `/safe_rover/resume` 서비스로 확정됐습니다. 관리자 화면의 순찰 버튼은 아직 명령에 연결되지 않아 비활성 상태입니다. LED 제어도 아직 연결하지 않았습니다.

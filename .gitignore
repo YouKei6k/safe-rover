@@ -231,3 +231,6 @@ log/
 *.pt
 *.onnx
 datasets/
+
+admin_pc/node_modules/
+admin_pc/dist/
