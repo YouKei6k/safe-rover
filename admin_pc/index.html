@@ -60,7 +60,7 @@
               <div id="videoPlaceholder" class="video-center">
                 <div class="camera-glyph"><span></span></div>
                 <strong>영상 연결 대기</strong>
-              <p>기본 카메라 토픽은 /depth_cam/rgb/image_raw/compressed 입니다</p>
+                <p>기본 카메라 토픽은 /depth_cam/rgb/image_raw/compressed 입니다</p>
               </div>
               <div class="video-top-left"><span class="live-indicator"></span>LIVE <span class="video-divider">/</span> CAM 01</div>
               <div class="video-top-right">ROS 2 CAMERA</div>
@@ -110,11 +110,11 @@
           <section class="controls-panel panel">
             <div class="panel-heading">
               <div><div class="section-kicker">PATROL CONTROL</div><h2>순찰 제어</h2></div>
-              <span class="control-lock">명령 규격 확인 중</span>
+              <span id="controlLock" class="control-lock">ROS 연결 필요</span>
             </div>
-            <p class="control-description">화면은 준비했으며 ROS 제어 인터페이스가 합의되면 연결합니다.</p>
-            <div class="control-buttons"><button class="start-button" disabled><span>▶</span> 순찰 시작</button><button disabled>Ⅱ 일시 정지</button><button disabled>↻ 재개</button></div>
-            <div class="control-foot"><span><i class="state-dot idle"></i><span id="controlStatusText">현재 상태: 대기</span></span><span>제어 명령 미연결</span></div>
+            <p class="control-description">시작은 전체 지점을 무한 순찰하며, 일시 정지는 순찰 액션을 취소하고 재개는 ROS 서비스를 호출합니다.</p>
+            <div class="control-buttons"><button id="startPatrolButton" class="start-button" disabled><span>▶</span> 순찰 시작</button><button id="pausePatrolButton" disabled>Ⅱ 일시 정지</button><button id="resumePatrolButton" disabled>↻ 재개</button></div>
+            <div class="control-foot"><span><i class="state-dot idle"></i><span id="controlStatusText">현재 상태: 대기</span></span><span id="controlCommandStatus">제어 명령 대기</span></div>
           </section>
         </div>
 

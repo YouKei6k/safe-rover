@@ -7,13 +7,21 @@ const DEFAULTS = {
   alarmTopic: '/safe_rover/alarm_status',
   detectionTopic: '/safe_rover/detections',
   imageTopic: '/depth_cam/rgb/image_raw/compressed',
+  patrolAction: '/safe_rover/patrol',
+  resumeService: '/safe_rover/resume',
 };
+const PATROL_STATE = { IDLE: 0, PATROLLING: 1, PAUSED: 2, DONE: 3, ERROR: 4 };
 const STORAGE_KEY = 'safe-rover-admin-events-v1';
 const $ = (id) => document.getElementById(id);
 
 const state = {
   ros: null,
   topics: [],
+  patrolActionClient: null,
+  resumeService: null,
+  patrolGoal: null,
+  cancelRequested: false,
+  disconnecting: false,
   latestPatrol: null,
   latestRisk: null,
   latestFrames: [],
@@ -58,6 +66,7 @@ function setRosConnected(connected) {
   $('connectionBadge').classList.toggle('connected', connected);
   $('connectionBadge').innerHTML = `<span class="pill-dot"></span>${connected ? 'ROS 연결됨' : 'ROS 연결 전'}`;
   $('connectButton').textContent = connected ? '연결 해제' : 'ROS 연결';
+  renderPatrolControls();
 }
 
 function stampToDate(stamp) {
@@ -86,6 +95,85 @@ function onPatrolStatus(message) {
   $('currentPoint').textContent = message.current_point || '--';
   $('controlStatusText').textContent = `현재 상태: ${name}`;
   $('lastStatusTime').textContent = displayTime(new Date());
+  renderPatrolControls();
+}
+
+function renderPatrolControls() {
+  const connected = Boolean(state.ros && state.patrolActionClient && state.resumeService);
+  const patrolState = state.latestPatrol ? Number(state.latestPatrol.state) : PATROL_STATE.IDLE;
+  const goalActive = Boolean(state.patrolGoal);
+  $('startPatrolButton').disabled = !connected || goalActive || ![PATROL_STATE.IDLE, PATROL_STATE.DONE, PATROL_STATE.ERROR].includes(patrolState);
+  $('pausePatrolButton').disabled = !connected || state.cancelRequested || (patrolState !== PATROL_STATE.PATROLLING && !goalActive);
+  $('resumePatrolButton').disabled = !connected || patrolState !== PATROL_STATE.PAUSED;
+  $('controlLock').textContent = connected ? 'ROS 제어 연결됨' : 'ROS 연결 필요';
+  $('controlCommandStatus').textContent = connected ? 'F-06 제어 인터페이스 연결' : '제어 명령 대기';
+}
+
+function startPatrol() {
+  if (!state.patrolActionClient || $('startPatrolButton').disabled) return;
+  const goal = new ROSLIB.Goal({
+    actionClient: state.patrolActionClient,
+    goalMessage: { points: [], laps: 0 },
+  });
+  state.patrolGoal = goal;
+  state.cancelRequested = false;
+  goal.on('feedback', (feedback) => {
+    if (feedback.current_point) $('currentPoint').textContent = feedback.current_point;
+  });
+  goal.on('result', (result) => {
+    if (state.patrolGoal === goal) state.patrolGoal = null;
+    const wasCanceled = state.cancelRequested || Number(state.latestPatrol?.state) === PATROL_STATE.PAUSED;
+    state.cancelRequested = false;
+    const message = wasCanceled
+      ? '순찰 액션을 취소했습니다. 재개 버튼으로 이어서 진행할 수 있습니다.'
+      : result.success
+      ? `순찰 액션 완료 (${result.completed_laps ?? 0}회)`
+      : `순찰 액션 실패: ${result.reason || '원인 미상'}`;
+    setConnectionMessage(message);
+    renderPatrolControls();
+  });
+  goal.on('status', (status) => {
+    if ([4, 5, 8].includes(Number(status?.status))) {
+      if (state.patrolGoal === goal) state.patrolGoal = null;
+      renderPatrolControls();
+    }
+  });
+  try {
+    goal.send();
+    setConnectionMessage('순찰 시작 명령을 보냈습니다. 로봇 상태 토픽을 확인하세요.');
+  } catch (error) {
+    state.patrolGoal = null;
+    setConnectionMessage(`순찰 시작 명령 실패: ${error.message}`);
+  }
+  renderPatrolControls();
+}
+
+function pausePatrol() {
+  if (!state.patrolActionClient || $('pausePatrolButton').disabled) return;
+  try {
+    if (state.patrolGoal) state.patrolGoal.cancel();
+    else state.patrolActionClient.cancel();
+    state.cancelRequested = true;
+    setConnectionMessage('순찰 액션 취소 명령을 보냈습니다. 상태 토픽에서 일시 정지를 확인하세요.');
+    renderPatrolControls();
+  } catch (error) {
+    setConnectionMessage(`순찰 취소 명령 실패: ${error.message}`);
+  }
+}
+
+function resumePatrol() {
+  if (!state.resumeService || $('resumePatrolButton').disabled) return;
+  try {
+    state.resumeService.callService(new ROSLIB.ServiceRequest({}), (response) => {
+      setConnectionMessage(response.success
+        ? `재개 요청 성공${response.message ? `: ${response.message}` : ''}`
+        : `재개 요청 실패${response.message ? `: ${response.message}` : ''}`);
+    }, (error) => {
+      setConnectionMessage(`재개 서비스 호출 실패: ${error?.message || '서비스 응답을 받지 못했습니다.'}`);
+    });
+  } catch (error) {
+    setConnectionMessage(`재개 서비스 호출 실패: ${error.message}`);
+  }
 }
 
 function onRisk(message, { sample = false } = {}) {
@@ -180,11 +268,16 @@ function subscribe(topicName, messageType, callback, options = {}) {
 
 function connectRos() {
   if (state.ros) {
+    const ros = state.ros;
+    state.disconnecting = true;
+    state.ros = null;
     state.topics.forEach((topic) => topic.unsubscribe());
     state.topics = [];
-    state.ros.close();
-+
-+    state.topics = [];
+    state.patrolActionClient = null;
+    state.resumeService = null;
+    state.patrolGoal = null;
+    state.cancelRequested = false;
+    ros.close();
     setRosConnected(false);
     setConnectionMessage('ROS 연결을 해제했습니다.');
     return;
@@ -196,27 +289,48 @@ function connectRos() {
     return;
   }
 
-  state.ros = new ROSLIB.Ros({ url });
+  const ros = new ROSLIB.Ros({ url });
+  state.ros = ros;
   setConnectionMessage(`${url}에 연결을 시도합니다.`);
-  state.ros.on('connection', () => {
+  ros.on('connection', () => {
+    if (state.ros !== ros) return;
     setRosConnected(true);
     setConnectionMessage('연결 성공. ROS 토픽을 구독하고 있습니다.');
+    state.patrolActionClient = new ROSLIB.ActionClient({
+      ros,
+      serverName: DEFAULTS.patrolAction,
+      actionName: 'safe_rover_interfaces/action/Patrol',
+    });
+    state.resumeService = new ROSLIB.Service({
+      ros,
+      name: DEFAULTS.resumeService,
+      serviceType: 'std_srvs/srv/Trigger',
+    });
     subscribe(DEFAULTS.riskTopic, 'safe_rover_interfaces/msg/Risk', onRisk);
     subscribe(DEFAULTS.statusTopic, 'safe_rover_interfaces/msg/PatrolStatus', onPatrolStatus);
     subscribe(DEFAULTS.alarmTopic, 'std_msgs/msg/String', onAlarmStatus);
     subscribe(DEFAULTS.detectionTopic, 'safe_rover_interfaces/msg/DetectionArray', onDetections);
     subscribe(DEFAULTS.imageTopic, 'sensor_msgs/msg/CompressedImage', onCompressedImage,
       { throttle_rate: 100, queue_length: 1, queue_size: 1 });
+    renderPatrolControls();
   });
-  state.ros.on('error', (error) => {
+  ros.on('error', (error) => {
     setConnectionMessage(`ROSBridge 연결 오류: ${error?.message || '서버 또는 네트워크를 확인하세요.'}`);
   });
-  state.ros.on('close', () => {
-    setRosConnected(false);
-    setConnectionMessage('ROSBridge 연결이 끊겼습니다. 서버와 네트워크를 확인하세요.');
-+
-+    state.topics = [];
+  ros.on('close', () => {
+    if (state.ros !== ros) {
+      state.disconnecting = false;
+      return;
+    }
+    state.ros = null;
     state.topics = [];
+    state.patrolActionClient = null;
+    state.resumeService = null;
+    state.patrolGoal = null;
+    state.cancelRequested = false;
+    setRosConnected(false);
+    if (!state.disconnecting) setConnectionMessage('ROSBridge 연결이 끊겼습니다. 서버와 네트워크를 확인하세요.');
+    state.disconnecting = false;
   });
 }
 
@@ -440,11 +554,15 @@ function init() {
   window.addEventListener('resize', renderDetectionOverlay);
   $('bridgeUrl').value = localStorage.getItem('safe-rover-bridge-url') || DEFAULTS.bridgeUrl;
   $('connectButton').addEventListener('click', connectRos);
+  $('startPatrolButton').addEventListener('click', startPatrol);
+  $('pausePatrolButton').addEventListener('click', pausePatrol);
+  $('resumePatrolButton').addEventListener('click', resumePatrol);
   $('bridgeUrl').addEventListener('change', () => localStorage.setItem('safe-rover-bridge-url', $('bridgeUrl').value.trim()));
   $('chooseFolderButton').addEventListener('click', chooseSaveFolder);
   $('exportButton').addEventListener('click', exportCsv);
   $('sampleCautionButton').addEventListener('click', () => addSampleRisk(1));
   $('sampleDangerButton').addEventListener('click', () => addSampleRisk(2));
+  renderPatrolControls();
   window.setInterval(() => {
     const now = Date.now();
     if (state.lastDetectionAt && now - state.lastDetectionAt > 1500) {

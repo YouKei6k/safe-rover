@@ -28,6 +28,18 @@ npm.cmd run dev
 
 카메라 토픽은 `/depth_cam/rgb/image_raw/compressed`이며, `/safe_rover/detections` 메시지의 640×360 좌표를 영상 위에 겹쳐 표시합니다. `no_helmet`, `no_vest` 상자는 빨간색입니다.
 
+## 순찰 제어
+
+ROS 연결 후 순찰 버튼이 활성화됩니다. **순찰 시작**은 `/safe_rover/patrol` 액션에 `points: []`, `laps: 0`을 보내 구성된 모든 지점을 계속 순찰하도록 요청합니다. **일시 정지**는 현재 액션을 취소하고, **재개**는 `/safe_rover/resume`의 `std_srvs/srv/Trigger` 서비스를 호출합니다. 실제 버튼 상태는 `/safe_rover/status`의 `PatrolStatus.state`를 따릅니다.
+
+rosbridge는 로봇과 같은 `ROS_DOMAIN_ID=27`에서 실행해야 합니다. 순찰 액션은 취소 전까지 유지되므로, rosbridge가 `send_action_goals_in_new_thread` 설정을 제공하면 `true`로 실행하세요. 그렇지 않으면 액션 처리 중 다른 rosbridge 요청이 지연될 수 있습니다. 실제 로봇에서 시작·취소·재개를 확인한 뒤 현장 시연에 사용합니다.
+
+JetRover에서 제공되는 rosbridge launch가 해당 인자를 지원하면 다음처럼 실행합니다.
+
+```bash
+ROS_DOMAIN_ID=27 ros2 launch rosbridge_server rosbridge_websocket_launch.xml send_action_goals_in_new_thread:=true
+```
+
 ## 위험 기록 및 파일 저장
 
 - 이벤트 기록은 Chrome 프로필의 로컬 저장소에 보관됩니다.
@@ -40,4 +52,4 @@ npm.cmd run dev
 
 `field_alarm.py`는 `/safe_rover/alarm_status`에 매초 `READY` 또는 `ALARM_UNAVAILABLE`을 발행합니다. 현재 `READY`는 부저 ROS 토픽에 구독자가 있음을 뜻하며, 실제 부저 회로가 정상 작동한다는 보장은 아닙니다. 실제 소리는 하드웨어 시험으로 확인해야 합니다.
 
-주의는 짧게 2회, 위험은 길게 3회 울립니다. 순찰 명령 인터페이스는 `/safe_rover/patrol` 액션(취소로 정지)과 `/safe_rover/resume` 서비스로 확정됐습니다. 관리자 화면의 순찰 버튼은 아직 명령에 연결되지 않아 비활성 상태입니다. LED 제어도 아직 연결하지 않았습니다.
+주의는 짧게 2회, 위험은 길게 3회 울립니다. LED 제어는 아직 연결하지 않았습니다.
