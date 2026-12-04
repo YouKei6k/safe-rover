@@ -7,7 +7,7 @@
   ros2 run safe_rover_vision detector --ros-args -p model_path:=/home/ubuntu/share/tmp/saferover_models/ppe_320.onnx
 
 F-02: 사람(person)의 ppe_status = OK / NO_HELMET / NO_VEST / NO_PPE / NEED_CHECK (ppe.py)
-아직 하지 않은 것: position / has_position (F-03, 깊이로 3차원 위치)
+F-03: 깊이 영상으로 position / has_position, 작업자–중장비 가장자리 거리 (depth.py)
 """
 import time
 
@@ -16,10 +16,11 @@ import rclpy
 from cv_bridge import CvBridge
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import CompressedImage, Image
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
 from safe_rover_interfaces.msg import Detection, DetectionArray
 
+from .depth import box_depth, edge_distance, to_meters, to_point
 from .ppe import PpeTracker
 from .yolo_onnx import YoloOnnx
 
@@ -51,6 +52,9 @@ class DetectorNode(Node):
         self.declare_parameter('camera_timeout', 3.0)    # 이 시간(초) 동안 영상이 없으면 경고 (CAMERA_LOST)
         self.declare_parameter('ppe_confirm_frames', 5)  # F-02: 연속 N프레임 같은 판정이면 확정
         self.declare_parameter('head_ratio', 0.33)       # F-02: 사람 상자 위쪽 몇 %를 머리로 볼지
+        self.declare_parameter('depth_topic', '/depth_cam/depth/image_raw')     # F-03: 컬러에 정렬된 깊이 (depth_registration:=true)
+        self.declare_parameter('info_topic', '/depth_cam/rgb/camera_info')      # F-03: 정렬된 깊이는 컬러 카메라 내부값을 씀
+        self.declare_parameter('depth_max_age', 0.2)     # F-03: 컬러와 깊이 시각 차이가 이보다 크면 깊이를 쓰지 않음(초)
 
         g = lambda n: self.get_parameter(n).value  # noqa: E731
         self.class_map = dict(s.split(':', 1) for s in g('class_map'))
@@ -71,11 +75,17 @@ class DetectorNode(Node):
         self.last_rx = time.time()
         self.lost_warned = False
         self.n_done, self.t_stat = 0, time.time()
+        self.depth = None             # (stamp 초, m 단위 배열)
+        self.k = None                 # camera_info.k
+        self.depth_max_age = float(g('depth_max_age'))
+        self.min_distance = None      # 이번 프레임 작업자–중장비 최소 거리 (m, F-04에서 사용)
 
         self.pub = self.create_publisher(DetectionArray, '/safe_rover/detections', 10)
         self.dbg_pub = self.create_publisher(CompressedImage, '/safe_rover/detections/image/compressed', 1) \
             if self.debug else None
         self.create_subscription(Image, g('image_topic'), self.on_image, qos_profile_sensor_data)
+        self.create_subscription(Image, g('depth_topic'), self.on_depth, qos_profile_sensor_data)
+        self.create_subscription(CameraInfo, g('info_topic'), self.on_info, qos_profile_sensor_data)
         self.create_timer(0.02, self.step)          # 새 영상이 있을 때만 추론 (가장 최근 1장만)
         self.get_logger().info('영상 대기: {}'.format(g('image_topic')))
 
@@ -85,6 +95,15 @@ class DetectorNode(Node):
         if self.lost_warned:
             self.get_logger().info('영상 다시 수신')
             self.lost_warned = False
+
+    def on_depth(self, msg):
+        arr = self.bridge.imgmsg_to_cv2(msg, 'passthrough')
+        self.depth = (msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, to_meters(arr, msg.encoding))
+
+    def on_info(self, msg):
+        if self.k is None:
+            self.get_logger().info('카메라 내부값 수신: fx {:.1f}, cx {:.1f}'.format(msg.k[0], msg.k[2]))
+        self.k = list(msg.k)
 
     def step(self):
         if self.latest is None:
@@ -110,6 +129,35 @@ class DetectorNode(Node):
             d.ppe_status = ''
             out.detections.append(d)
 
+        # F-03 깊이: 상자 안쪽 중앙값 -> 3차원 위치, 작업자–중장비 가장자리 거리
+        depth_m = None
+        if self.depth is not None and self.k is not None:
+            t_img = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            if abs(self.depth[0] - t_img) <= self.depth_max_age:
+                depth_m = self.depth[1]
+        zs = {}
+        if depth_m is not None:
+            sx, sy = depth_m.shape[1] / frame.shape[1], depth_m.shape[0] / frame.shape[0]   # 깊이·컬러 크기가 다를 때
+            for i, d in enumerate(out.detections):
+                z = box_depth(depth_m, (d.x_min * sx, d.y_min * sy, d.x_max * sx, d.y_max * sy))
+                if z is None:
+                    continue
+                zs[i] = z
+                x, y, _ = to_point((d.x_min + d.x_max) / 2.0, (d.y_min + d.y_max) / 2.0, z, self.k)
+                d.position.x, d.position.y, d.position.z = x, y, z
+                d.has_position = True
+        self.min_distance = None
+        for i, p in enumerate(out.detections):
+            if p.class_name != 'person' or i not in zs:
+                continue
+            for j, e in enumerate(out.detections):
+                if e.class_name != 'excavator' or j not in zs:
+                    continue
+                dist = edge_distance((p.x_min, p.y_min, p.x_max, p.y_max), zs[i],
+                                     (e.x_min, e.y_min, e.x_max, e.y_max), zs[j], self.k)
+                if self.min_distance is None or dist < self.min_distance:
+                    self.min_distance = dist
+
         # F-02 보호구 판정: 사람마다 머리·몸통 위치의 보호구 상자로 판정, 연속 N프레임이면 확정
         persons = [d for d in out.detections if d.class_name == 'person']
         items = [(d.class_name, d.confidence, (d.x_min, d.y_min, d.x_max, d.y_max))
@@ -127,6 +175,9 @@ class DetectorNode(Node):
                 label = '{} {:.2f}{}'.format(d.class_name, d.confidence, ' ' + d.ppe_status if d.ppe_status else '')
                 cv2.putText(frame, label, (d.x_min, max(12, d.y_min - 4)),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.45, c, 1)
+            if self.min_distance is not None:
+                cv2.putText(frame, 'distance {:.2f} m'.format(self.min_distance), (8, 20),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
             img = CompressedImage()
             img.header, img.format = msg.header, 'jpeg'
             img.data = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
@@ -134,8 +185,10 @@ class DetectorNode(Node):
 
         self.n_done += 1
         if time.time() - self.t_stat >= 10.0:
-            self.get_logger().info('처리 {:.1f} FPS, 마지막 탐지 {}개'.format(
-                self.n_done / (time.time() - self.t_stat), len(out.detections)))
+            self.get_logger().info('처리 {:.1f} FPS, 마지막 탐지 {}개, 깊이 {}, 작업자–중장비 {}'.format(
+                self.n_done / (time.time() - self.t_stat), len(out.detections),
+                '있음' if depth_m is not None else '없음',
+                '{:.2f} m'.format(self.min_distance) if self.min_distance is not None else '-'))
             self.n_done, self.t_stat = 0, time.time()
 
 
