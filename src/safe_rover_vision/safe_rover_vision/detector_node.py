@@ -8,7 +8,9 @@
 
 F-02: 사람(person)의 ppe_status = OK / NO_HELMET / NO_VEST / NO_PPE / NEED_CHECK (ppe.py)
 F-03: 깊이 영상으로 position / has_position, 작업자–중장비 가장자리 거리 (depth.py)
+F-04: 거리·보호구로 위험 등급 -> /safe_rover/risk, 캡처 사진 저장 (risk.py)
 """
+import os
 import time
 from collections import deque
 
@@ -19,10 +21,11 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
-from safe_rover_interfaces.msg import Detection, DetectionArray
+from safe_rover_interfaces.msg import Detection, DetectionArray, Risk
 
 from .depth import box_depth, edge_distance, to_meters, to_point
 from .ppe import PpeTracker
+from .risk import RiskJudge, describe
 from .yolo_onnx import YoloOnnx
 
 # 모델 클래스 이름 -> 인터페이스 class_name (12/4 인터페이스 검토에서 확정, 파라미터로 바꿀 수 있음)
@@ -55,6 +58,10 @@ class DetectorNode(Node):
         self.declare_parameter('head_ratio', 0.33)       # F-02: 사람 상자 위쪽 몇 %를 머리로 볼지
         self.declare_parameter('depth_topic', '/depth_cam/depth/image_raw')     # F-03: 컬러에 정렬된 깊이 (depth_registration:=true)
         self.declare_parameter('info_topic', '/depth_cam/rgb/camera_info')      # F-03: 정렬된 깊이는 컬러 카메라 내부값을 씀
+        self.declare_parameter('danger_distance', 0.5)   # F-04: 이 거리(m) 이내 위험
+        self.declare_parameter('caution_distance', 1.0)  # F-04: 이 거리(m) 이내 주의
+        self.declare_parameter('repeat_sec', 10.0)       # F-04: 같은 사건 재발행 금지 시간(초)
+        self.declare_parameter('capture_dir', '/home/ubuntu/share/tmp/saferover_captures')   # F-04: 위험 캡처 저장 폴더
         self.declare_parameter('depth_max_age', 0.2)     # F-03: 컬러와 깊이 시각 차이가 이보다 크면 깊이를 쓰지 않음(초)
 
         g = lambda n: self.get_parameter(n).value  # noqa: E731
@@ -66,6 +73,9 @@ class DetectorNode(Node):
         self.debug = bool(g('publish_debug_image'))
 
         self.ppe = PpeTracker(g('ppe_confirm_frames'))
+        self.risk = RiskJudge(g('danger_distance'), g('caution_distance'), g('repeat_sec'))
+        self.capture_dir = g('capture_dir')
+        os.makedirs(self.capture_dir, exist_ok=True)
         self.head_ratio = float(g('head_ratio'))
         self.yolo = YoloOnnx(g('model_path'), min_conf, g('iou'), g('threads'))
         self.get_logger().info('모델: {} (입력 {}), 클래스: {}'.format(
@@ -82,6 +92,7 @@ class DetectorNode(Node):
         self.min_distance = None      # 이번 프레임 작업자–중장비 최소 거리 (m, F-04에서 사용)
 
         self.pub = self.create_publisher(DetectionArray, '/safe_rover/detections', 10)
+        self.risk_pub = self.create_publisher(Risk, '/safe_rover/risk', 10)
         self.dbg_pub = self.create_publisher(CompressedImage, '/safe_rover/detections/image/compressed', 1) \
             if self.debug else None
         self.create_subscription(Image, g('image_topic'), self.on_image, qos_profile_sensor_data)
@@ -96,6 +107,32 @@ class DetectorNode(Node):
         if self.lost_warned:
             self.get_logger().info('영상 다시 수신')
             self.lost_warned = False
+
+    def draw(self, frame, out):
+        for d in out.detections:
+            c = COLORS.get(d.class_name, (200, 200, 200))
+            cv2.rectangle(frame, (d.x_min, d.y_min), (d.x_max, d.y_max), c, 2)
+            label = '{} {:.2f}{}'.format(d.class_name, d.confidence, ' ' + d.ppe_status if d.ppe_status else '')
+            cv2.putText(frame, label, (d.x_min, max(12, d.y_min - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, c, 1)
+        if self.min_distance is not None:
+            cv2.putText(frame, 'distance {:.2f} m'.format(self.min_distance), (8, 20),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+        return frame
+
+    def publish_risk(self, msg, frame, out, ev):
+        level, rtype, dist = ev
+        r = Risk()
+        r.header = msg.header
+        r.level, r.type, r.distance = level, rtype, float(dist)
+        r.description = describe(level, rtype, dist)
+        name = time.strftime('%Y%m%d_%H%M%S') + '_{}_{}.jpg'.format(level, rtype)
+        path = os.path.join(self.capture_dir, name)
+        if cv2.imwrite(path, self.draw(frame.copy(), out)):
+            r.image_path = path
+        else:
+            self.get_logger().warn('캡처 저장 실패: {}'.format(path))
+        self.risk_pub.publish(r)
+        self.get_logger().info('위험 발행: 등급 {} {} ({})'.format(level, rtype, r.description))
 
     def on_depth(self, msg):
         self.depth_buf.append((msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, msg))
@@ -149,6 +186,7 @@ class DetectorNode(Node):
                 d.position.x, d.position.y, d.position.z = x, y, z
                 d.has_position = True
         self.min_distance = None
+        person_dist = {}             # 사람 detection id -> 가장 가까운 중장비까지 거리
         for i, p in enumerate(out.detections):
             if p.class_name != 'person' or i not in zs:
                 continue
@@ -157,6 +195,8 @@ class DetectorNode(Node):
                     continue
                 dist = edge_distance((p.x_min, p.y_min, p.x_max, p.y_max), zs[i],
                                      (e.x_min, e.y_min, e.x_max, e.y_max), zs[j], self.k)
+                if id(p) not in person_dist or dist < person_dist[id(p)]:
+                    person_dist[id(p)] = dist
                 if self.min_distance is None or dist < self.min_distance:
                     self.min_distance = dist
 
@@ -168,18 +208,15 @@ class DetectorNode(Node):
                                    head_ratio=self.head_ratio)
         for d, st in zip(persons, statuses):
             d.ppe_status = st
+
+        # F-04 위험 등급: 사람마다 (보호구 판정, 중장비까지 거리) -> 가장 높은 등급, 같은 사건 10초 재발행 금지
+        ev = self.risk.judge([(d.ppe_status, person_dist.get(id(d))) for d in persons])
+        if ev is not None and self.risk.should_publish(ev[0], ev[1], time.time()):
+            self.publish_risk(msg, frame, out, ev)
         self.pub.publish(out)
 
         if self.dbg_pub is not None:
-            for d in out.detections:
-                c = COLORS.get(d.class_name, (200, 200, 200))
-                cv2.rectangle(frame, (d.x_min, d.y_min), (d.x_max, d.y_max), c, 2)
-                label = '{} {:.2f}{}'.format(d.class_name, d.confidence, ' ' + d.ppe_status if d.ppe_status else '')
-                cv2.putText(frame, label, (d.x_min, max(12, d.y_min - 4)),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.45, c, 1)
-            if self.min_distance is not None:
-                cv2.putText(frame, 'distance {:.2f} m'.format(self.min_distance), (8, 20),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+            frame = self.draw(frame, out)
             img = CompressedImage()
             img.header, img.format = msg.header, 'jpeg'
             img.data = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
