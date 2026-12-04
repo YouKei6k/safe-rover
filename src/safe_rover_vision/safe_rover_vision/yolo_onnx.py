@@ -11,6 +11,19 @@ import numpy as np
 import onnxruntime as ort
 
 
+def nms_by_class(xywh, scores, classes, conf, iou):
+    """클래스별 겹친 상자 제거.
+
+    OpenCV 4.7 이상은 NMSBoxesBatched를 쓰고, 그보다 낮은 버전(예: 4.5.4)은
+    클래스마다 상자를 멀리 떨어뜨려(offset) NMSBoxes 한 번으로 같은 결과를 낸다.
+    """
+    if hasattr(cv2.dnn, 'NMSBoxesBatched'):
+        return cv2.dnn.NMSBoxesBatched(xywh, scores, classes, conf, iou)
+    off = 10000.0                                     # 영상 크기보다 충분히 큰 값
+    shifted = [[x + c * off, y + c * off, w, h] for (x, y, w, h), c in zip(xywh, classes)]
+    return cv2.dnn.NMSBoxes(shifted, scores, conf, iou)
+
+
 class YoloOnnx:
     def __init__(self, model_path, conf=0.5, iou=0.45, threads=3):
         opts = ort.SessionOptions()
@@ -60,7 +73,7 @@ class YoloOnnx:
         y1, y2 = np.clip(y1, 0, h - 1), np.clip(y2, 0, h - 1)
 
         xywh = np.stack([x1, y1, x2 - x1, y2 - y1], axis=1).tolist()
-        idx = cv2.dnn.NMSBoxesBatched(xywh, conf.tolist(), cls.tolist(), self.conf, self.iou)   # 클래스별 겹침 제거
+        idx = nms_by_class(xywh, conf.tolist(), cls.tolist(), self.conf, self.iou)   # 클래스별 겹침 제거
         out = []
         for i in np.array(idx).flatten():
             name = self.names.get(int(cls[i]), str(int(cls[i])))
