@@ -6,9 +6,8 @@
   ros2 run safe_rover_vision detector
   ros2 run safe_rover_vision detector --ros-args -p model_path:=/home/ubuntu/share/tmp/saferover_models/ppe_320.onnx
 
-아직 하지 않은 것 (다음 단계):
-  - position / has_position : 깊이로 3차원 위치 계산 (F-03)
-  - ppe_status              : 보호구 판정 (F-02)
+F-02: 사람(person)의 ppe_status = OK / NO_HELMET / NO_VEST / NO_PPE / NEED_CHECK (ppe.py)
+아직 하지 않은 것: position / has_position (F-03, 깊이로 3차원 위치)
 """
 import time
 
@@ -21,6 +20,7 @@ from sensor_msgs.msg import CompressedImage, Image
 
 from safe_rover_interfaces.msg import Detection, DetectionArray
 
+from .ppe import PpeTracker
 from .yolo_onnx import YoloOnnx
 
 # 모델 클래스 이름 -> 인터페이스 class_name (12/4 인터페이스 검토에서 확정, 파라미터로 바꿀 수 있음)
@@ -49,6 +49,8 @@ class DetectorNode(Node):
         self.declare_parameter('class_map', DEFAULT_CLASS_MAP)
         self.declare_parameter('publish_debug_image', False)   # 상자 그린 영상(jpg) 발행 여부
         self.declare_parameter('camera_timeout', 3.0)    # 이 시간(초) 동안 영상이 없으면 경고 (CAMERA_LOST)
+        self.declare_parameter('ppe_confirm_frames', 5)  # F-02: 연속 N프레임 같은 판정이면 확정
+        self.declare_parameter('head_ratio', 0.33)       # F-02: 사람 상자 위쪽 몇 %를 머리로 볼지
 
         g = lambda n: self.get_parameter(n).value  # noqa: E731
         self.class_map = dict(s.split(':', 1) for s in g('class_map'))
@@ -58,6 +60,8 @@ class DetectorNode(Node):
         self.camera_timeout = float(g('camera_timeout'))
         self.debug = bool(g('publish_debug_image'))
 
+        self.ppe = PpeTracker(g('ppe_confirm_frames'))
+        self.head_ratio = float(g('head_ratio'))
         self.yolo = YoloOnnx(g('model_path'), min_conf, g('iou'), g('threads'))
         self.get_logger().info('모델: {} (입력 {}), 클래스: {}'.format(
             g('model_path'), self.yolo.size, list(self.yolo.names.values())))
@@ -103,15 +107,25 @@ class DetectorNode(Node):
             d.confidence = conf
             d.x_min, d.y_min, d.x_max, d.y_max = x1, y1, x2, y2
             d.has_position = False                  # F-03에서 채움
-            d.ppe_status = ''                       # F-02에서 채움
+            d.ppe_status = ''
             out.detections.append(d)
+
+        # F-02 보호구 판정: 사람마다 머리·몸통 위치의 보호구 상자로 판정, 연속 N프레임이면 확정
+        persons = [d for d in out.detections if d.class_name == 'person']
+        items = [(d.class_name, d.confidence, (d.x_min, d.y_min, d.x_max, d.y_max))
+                 for d in out.detections if d.class_name != 'person']
+        statuses = self.ppe.update([(d.x_min, d.y_min, d.x_max, d.y_max) for d in persons], items,
+                                   head_ratio=self.head_ratio)
+        for d, st in zip(persons, statuses):
+            d.ppe_status = st
         self.pub.publish(out)
 
         if self.dbg_pub is not None:
             for d in out.detections:
                 c = COLORS.get(d.class_name, (200, 200, 200))
                 cv2.rectangle(frame, (d.x_min, d.y_min), (d.x_max, d.y_max), c, 2)
-                cv2.putText(frame, '{} {:.2f}'.format(d.class_name, d.confidence), (d.x_min, max(12, d.y_min - 4)),
+                label = '{} {:.2f}{}'.format(d.class_name, d.confidence, ' ' + d.ppe_status if d.ppe_status else '')
+                cv2.putText(frame, label, (d.x_min, max(12, d.y_min - 4)),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.45, c, 1)
             img = CompressedImage()
             img.header, img.format = msg.header, 'jpeg'
