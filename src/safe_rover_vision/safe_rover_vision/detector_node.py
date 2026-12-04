@@ -10,6 +10,7 @@ F-02: 사람(person)의 ppe_status = OK / NO_HELMET / NO_VEST / NO_PPE / NEED_CH
 F-03: 깊이 영상으로 position / has_position, 작업자–중장비 가장자리 거리 (depth.py)
 """
 import time
+from collections import deque
 
 import cv2
 import rclpy
@@ -75,7 +76,7 @@ class DetectorNode(Node):
         self.last_rx = time.time()
         self.lost_warned = False
         self.n_done, self.t_stat = 0, time.time()
-        self.depth = None             # (stamp 초, m 단위 배열)
+        self.depth_buf = deque(maxlen=15)   # 최근 깊이 메시지 (stamp 초, msg) 약 0.6초 분량
         self.k = None                 # camera_info.k
         self.depth_max_age = float(g('depth_max_age'))
         self.min_distance = None      # 이번 프레임 작업자–중장비 최소 거리 (m, F-04에서 사용)
@@ -97,8 +98,7 @@ class DetectorNode(Node):
             self.lost_warned = False
 
     def on_depth(self, msg):
-        arr = self.bridge.imgmsg_to_cv2(msg, 'passthrough')
-        self.depth = (msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, to_meters(arr, msg.encoding))
+        self.depth_buf.append((msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, msg))
 
     def on_info(self, msg):
         if self.k is None:
@@ -130,11 +130,13 @@ class DetectorNode(Node):
             out.detections.append(d)
 
         # F-03 깊이: 상자 안쪽 중앙값 -> 3차원 위치, 작업자–중장비 가장자리 거리
+        # YOLO 계산(약 0.3초) 동안 깊이가 계속 들어오므로, 보관한 것 중 컬러와 시각이 가장 가까운 깊이를 고름
         depth_m = None
-        if self.depth is not None and self.k is not None:
+        if self.depth_buf and self.k is not None:
             t_img = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-            if abs(self.depth[0] - t_img) <= self.depth_max_age:
-                depth_m = self.depth[1]
+            t_d, dmsg = min(list(self.depth_buf), key=lambda e: abs(e[0] - t_img))
+            if abs(t_d - t_img) <= self.depth_max_age:
+                depth_m = to_meters(self.bridge.imgmsg_to_cv2(dmsg, 'passthrough'), dmsg.encoding)
         zs = {}
         if depth_m is not None:
             sx, sy = depth_m.shape[1] / frame.shape[1], depth_m.shape[0] / frame.shape[0]   # 깊이·컬러 크기가 다를 때
