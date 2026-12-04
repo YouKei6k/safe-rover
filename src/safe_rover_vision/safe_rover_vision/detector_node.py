@@ -40,9 +40,10 @@ COLORS = {'person': (255, 200, 0), 'helmet': (0, 200, 0), 'vest': (0, 200, 0),
 class DetectorNode(Node):
     def __init__(self):
         super().__init__('safe_rover_detector')
-        self.declare_parameter('model_path', '/home/ubuntu/share/tmp/saferover_models/ppe_v2_320.onnx')
+        self.declare_parameter('model_path', '/home/ubuntu/share/tmp/saferover_models/ppe_v3_320.onnx')
         self.declare_parameter('image_topic', '/depth_cam/rgb/image_raw')
         self.declare_parameter('conf', 0.5)              # 신뢰도 기준 (F-01 초안 0.5)
+        self.declare_parameter('class_conf', ['no_helmet:0.3', 'excavator:0.4'])   # 클래스별 기준 (v3에서 no_helmet 신뢰도가 낮음, 12/4)
         self.declare_parameter('iou', 0.45)              # 겹침 제거 기준
         self.declare_parameter('threads', 3)             # onnxruntime 스레드
         self.declare_parameter('class_map', DEFAULT_CLASS_MAP)
@@ -51,10 +52,13 @@ class DetectorNode(Node):
 
         g = lambda n: self.get_parameter(n).value  # noqa: E731
         self.class_map = dict(s.split(':', 1) for s in g('class_map'))
+        self.conf = float(g('conf'))
+        self.class_conf = {k: float(v) for k, v in (s.split(':', 1) for s in g('class_conf') if s)}
+        min_conf = min([self.conf] + list(self.class_conf.values()))   # 모델에서는 가장 낮은 기준으로 받고, 아래에서 클래스별로 거름
         self.camera_timeout = float(g('camera_timeout'))
         self.debug = bool(g('publish_debug_image'))
 
-        self.yolo = YoloOnnx(g('model_path'), g('conf'), g('iou'), g('threads'))
+        self.yolo = YoloOnnx(g('model_path'), min_conf, g('iou'), g('threads'))
         self.get_logger().info('모델: {} (입력 {}), 클래스: {}'.format(
             g('model_path'), self.yolo.size, list(self.yolo.names.values())))
 
@@ -91,8 +95,11 @@ class DetectorNode(Node):
         out = DetectionArray()
         out.header = msg.header                     # 영상 시각·좌표계 그대로 (깊이와 맞출 때 필요)
         for name, conf, x1, y1, x2, y2 in dets:
+            cname = self.class_map.get(name, name)
+            if conf < self.class_conf.get(cname, self.conf):
+                continue
             d = Detection()
-            d.class_name = self.class_map.get(name, name)
+            d.class_name = cname
             d.confidence = conf
             d.x_min, d.y_min, d.x_max, d.y_max = x1, y1, x2, y2
             d.has_position = False                  # F-03에서 채움
@@ -114,7 +121,7 @@ class DetectorNode(Node):
         self.n_done += 1
         if time.time() - self.t_stat >= 10.0:
             self.get_logger().info('처리 {:.1f} FPS, 마지막 탐지 {}개'.format(
-                self.n_done / (time.time() - self.t_stat), len(dets)))
+                self.n_done / (time.time() - self.t_stat), len(out.detections)))
             self.n_done, self.t_stat = 0, time.time()
 
 
