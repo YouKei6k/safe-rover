@@ -1,0 +1,171 @@
+From b94e7f292291585e1a3c14c1b5620fb4f1577f23 Mon Sep 17 00:00:00 2001
+From: YouKei6k <bethe0000@gmail.com>
+Date: Mon, 7 Dec 2026 11:40:39 +0900
+Subject: [PATCH] =?UTF-8?q?F-06=20=EC=9E=AC=EA=B0=9C=EB=A5=BC=20=EC=95=A1?=
+ =?UTF-8?q?=EC=85=98=20=EB=AA=A9=ED=91=9C=20=EC=9E=AC=EC=A0=84=EC=86=A1?=
+ =?UTF-8?q?=EC=9C=BC=EB=A1=9C=20=EB=B3=80=EA=B2=BD=20(C=20=EB=B0=A9?=
+ =?UTF-8?q?=EC=8B=9D)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+일시 정지 = 액션 취소, 재개 = 같은 액션 목표를 다시 보냄.
+순찰 노드는 PAUSED 상태에서 목표를 받으면 마지막 지점부터 이어감.
+/safe_rover/resume 서비스 사용 중단.
+
+Claude-Session: https://claude.ai/code/session_01YWD2yDDNz1ABNZA9VYQ3xC
+---
+ admin_pc/README.md  |  2 +-
+ admin_pc/index.html |  2 +-
+ admin_pc/main.js    | 37 +++++++++----------------------------
+ 3 files changed, 11 insertions(+), 30 deletions(-)
+
+diff --git a/admin_pc/README.md b/admin_pc/README.md
+index 15cc1d6..e7c48ce 100644
+--- a/admin_pc/README.md
++++ b/admin_pc/README.md
+@@ -30,7 +30,7 @@ npm.cmd run dev
+ 
+ ## 순찰 제어
+ 
+-ROS 연결 후 `/safe_rover/status`에서 최근 상태를 받아야 순찰 버튼이 활성화됩니다. **순찰 시작**은 `/safe_rover/patrol` 액션에 `points: []`, `laps: 0`을 보내 구성된 모든 지점을 계속 순찰하도록 요청합니다. **일시 정지**는 현재 액션을 취소하고, **재개**는 `/safe_rover/resume`의 `std_srvs/srv/Trigger` 서비스를 호출합니다. 실제 버튼 상태는 `/safe_rover/status`의 `PatrolStatus.state`를 따릅니다. 상태 메시지가 3초 이상 오지 않으면 제어 버튼이 비활성화됩니다.
++ROS 연결 후 `/safe_rover/status`에서 최근 상태를 받아야 순찰 버튼이 활성화됩니다. **순찰 시작**은 `/safe_rover/patrol` 액션에 `points: []`, `laps: 0`을 보내 구성된 모든 지점을 계속 순찰하도록 요청합니다. **일시 정지**는 현재 액션을 취소하고, **재개**는 같은 `/safe_rover/patrol` 액션 목표를 다시 보내고, 순찰 노드는 일시 정지(PAUSED) 상태에서 목표를 받으면 마지막 지점부터 이어갑니다(12/7 결정, `/safe_rover/resume` 서비스는 쓰지 않음). 실제 버튼 상태는 `/safe_rover/status`의 `PatrolStatus.state`를 따릅니다. 상태 메시지가 3초 이상 오지 않으면 제어 버튼이 비활성화됩니다.
+ 
+ rosbridge는 로봇과 같은 `ROS_DOMAIN_ID=27`에서 실행해야 합니다. 순찰 액션은 취소 전까지 유지되므로, rosbridge가 `send_action_goals_in_new_thread` 설정을 제공하면 `true`로 실행하세요. 그렇지 않으면 액션 처리 중 다른 rosbridge 요청이 지연될 수 있습니다. 실제 로봇에서 시작·취소·재개를 확인한 뒤 현장 시연에 사용합니다.
+ 
+diff --git a/admin_pc/index.html b/admin_pc/index.html
+index f1643e3..6b7b327 100644
+--- a/admin_pc/index.html
++++ b/admin_pc/index.html
+@@ -122,7 +122,7 @@
+               <div><div class="section-kicker">PATROL CONTROL</div><h2>순찰 제어</h2></div>
+               <span id="controlLock" class="control-lock">ROS 연결 필요</span>
+             </div>
+-            <p class="control-description">시작은 전체 지점을 무한 순찰하며, 일시 정지는 순찰 액션을 취소하고 재개는 ROS 서비스를 호출합니다.</p>
++            <p class="control-description">시작은 전체 지점을 무한 순찰하며, 일시 정지는 순찰 액션을 취소하고 재개는 같은 액션을 다시 보내 마지막 지점부터 이어갑니다.</p>
+             <div class="control-buttons"><button id="startPatrolButton" class="start-button" disabled><span>▶</span> 순찰 시작</button><button id="pausePatrolButton" disabled>Ⅱ 일시 정지</button><button id="resumePatrolButton" disabled>↻ 재개</button></div>
+             <div class="control-foot"><span><i class="state-dot idle"></i><span id="controlStatusText">현재 상태: 대기</span></span><span id="controlCommandStatus">제어 명령 대기</span></div>
+           </section>
+diff --git a/admin_pc/main.js b/admin_pc/main.js
+index 967b74b..48d00e7 100644
+--- a/admin_pc/main.js
++++ b/admin_pc/main.js
+@@ -8,7 +8,6 @@ const DEFAULTS = {
+   detectionTopic: '/safe_rover/detections',
+   imageTopic: '/depth_cam/rgb/image_raw/compressed',
+   patrolAction: '/safe_rover/patrol',
+-  resumeService: '/safe_rover/resume',
+ };
+ const PATROL_STATE = { IDLE: 0, PATROLLING: 1, PAUSED: 2, DONE: 3, ERROR: 4 };
+ const STORAGE_KEY = 'safe-rover-admin-events-v1';
+@@ -18,7 +17,6 @@ const state = {
+   ros: null,
+   topics: [],
+   patrolAction: null,
+-  resumeService: null,
+   patrolGoalId: null,
+   cancelRequested: false,
+   disconnecting: false,
+@@ -84,7 +82,6 @@ function scheduleReconnect() {
+       state.topics.forEach((topic) => topic.unsubscribe());
+       state.topics = [];
+       state.patrolAction = null;
+-      state.resumeService = null;
+       state.patrolGoalId = null;
+       state.cancelRequested = false;
+       staleRos.close();
+@@ -175,19 +172,21 @@ function onPatrolStatus(message) {
+ }
+ 
+ function renderPatrolControls() {
+-  const connected = Boolean(state.ros && state.patrolAction && state.resumeService);
++  const connected = Boolean(state.ros && state.patrolAction);
+   const statusFresh = Boolean(state.lastPatrolAt && Date.now() - state.lastPatrolAt <= 3000);
+   const patrolState = state.latestPatrol ? Number(state.latestPatrol.state) : PATROL_STATE.IDLE;
+   const goalActive = Boolean(state.patrolGoalId);
+   $('startPatrolButton').disabled = !connected || !statusFresh || goalActive || ![PATROL_STATE.IDLE, PATROL_STATE.DONE, PATROL_STATE.ERROR].includes(patrolState);
+   $('pausePatrolButton').disabled = !connected || !statusFresh || state.cancelRequested || (patrolState !== PATROL_STATE.PATROLLING && !goalActive);
+-  $('resumePatrolButton').disabled = !connected || !statusFresh || patrolState !== PATROL_STATE.PAUSED;
++  $('resumePatrolButton').disabled = !connected || !statusFresh || goalActive || patrolState !== PATROL_STATE.PAUSED;
+   $('controlLock').textContent = !connected ? 'ROS 연결 필요' : statusFresh ? '상태 확인됨' : '로봇 상태 대기';
+   $('controlCommandStatus').textContent = !connected ? '제어 명령 대기' : statusFresh ? 'F-06 제어 인터페이스 연결' : '상태 토픽 수신 후 제어 가능';
+ }
+ 
+-function startPatrol() {
+-  if (!state.patrolAction || $('startPatrolButton').disabled) return;
++function startPatrol(resume = false) {
++  // 재개(C 방식, 12/7): 일시 정지 상태에서 같은 액션 목표를 다시 보내면 순찰 노드가 마지막 지점부터 이어감
++  const button = resume ? 'resumePatrolButton' : 'startPatrolButton';
++  if (!state.patrolAction || $(button).disabled) return;
+   state.cancelRequested = false;
+   let goalId = null;
+ 
+@@ -220,7 +219,7 @@ function startPatrol() {
+       },
+     );
+     state.patrolGoalId = goalId;
+-    setConnectionMessage('순찰 시작 명령을 보냈습니다. 로봇 상태 토픽을 확인하세요.');
++    setConnectionMessage(resume ? '재개 명령을 보냈습니다. 마지막 지점부터 이어서 순찰합니다.' : '순찰 시작 명령을 보냈습니다. 로봇 상태 토픽을 확인하세요.');
+   } catch (error) {
+     state.patrolGoalId = null;
+     setConnectionMessage('순찰 시작 명령 실패: ' + error.message);
+@@ -241,18 +240,7 @@ function pausePatrol() {
+   }
+ }
+ function resumePatrol() {
+-  if (!state.resumeService || $('resumePatrolButton').disabled) return;
+-  try {
+-    state.resumeService.callService(new ROSLIB.ServiceRequest({}), (response) => {
+-      setConnectionMessage(response.success
+-        ? `재개 요청 성공${response.message ? `: ${response.message}` : ''}`
+-        : `재개 요청 실패${response.message ? `: ${response.message}` : ''}`);
+-    }, (error) => {
+-      setConnectionMessage(`재개 서비스 호출 실패: ${error?.message || '서비스 응답을 받지 못했습니다.'}`);
+-    });
+-  } catch (error) {
+-    setConnectionMessage(`재개 서비스 호출 실패: ${error.message}`);
+-  }
++  startPatrol(true);
+ }
+ 
+ function onRisk(message, { sample = false } = {}) {
+@@ -358,7 +346,6 @@ function connectRos({ automatic = false } = {}) {
+     state.topics.forEach((topic) => topic.unsubscribe());
+     state.topics = [];
+     state.patrolAction = null;
+-    state.resumeService = null;
+     state.patrolGoalId = null;
+     state.cancelRequested = false;
+     ros.close();
+@@ -398,11 +385,6 @@ function connectRos({ automatic = false } = {}) {
+       name: DEFAULTS.patrolAction,
+       actionType: 'safe_rover_interfaces/action/Patrol',
+     });
+-    state.resumeService = new ROSLIB.Service({
+-      ros,
+-      name: DEFAULTS.resumeService,
+-      serviceType: 'std_srvs/srv/Trigger',
+-    });
+     subscribe(DEFAULTS.riskTopic, 'safe_rover_interfaces/msg/Risk', onRisk);
+     subscribe(DEFAULTS.statusTopic, 'safe_rover_interfaces/msg/PatrolStatus', onPatrolStatus);
+     subscribe(DEFAULTS.alarmTopic, 'std_msgs/msg/String', onAlarmStatus);
+@@ -423,7 +405,6 @@ function connectRos({ automatic = false } = {}) {
+     state.ros = null;
+     state.topics = [];
+     state.patrolAction = null;
+-    state.resumeService = null;
+     state.patrolGoalId = null;
+     state.cancelRequested = false;
+     setRosConnected(false);
+@@ -748,7 +729,7 @@ function init() {
+   window.addEventListener('resize', renderDetectionOverlay);
+   $('bridgeUrl').value = localStorage.getItem('safe-rover-bridge-url') || DEFAULTS.bridgeUrl;
+   $('connectButton').addEventListener('click', () => connectRos());
+-  $('startPatrolButton').addEventListener('click', startPatrol);
++  $('startPatrolButton').addEventListener('click', () => startPatrol(false));   // 클릭 이벤트가 resume 자리로 들어가지 않게
+   $('pausePatrolButton').addEventListener('click', pausePatrol);
+   $('resumePatrolButton').addEventListener('click', resumePatrol);
+   $('bridgeUrl').addEventListener('change', () => localStorage.setItem('safe-rover-bridge-url', $('bridgeUrl').value.trim()));
+-- 
+2.43.0
+
