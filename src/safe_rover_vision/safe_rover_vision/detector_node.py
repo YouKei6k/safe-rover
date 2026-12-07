@@ -1,0 +1,248 @@
+"""F-01 AI 객체 탐지 노드.
+
+카메라 컬러 영상 -> YOLO(ONNX) -> /safe_rover/detections (DetectionArray)
+
+실행:
+  ros2 run safe_rover_vision detector
+  ros2 run safe_rover_vision detector --ros-args -p model_path:=/home/ubuntu/share/tmp/saferover_models/ppe_320.onnx
+
+F-02: 사람(person)의 ppe_status = OK / NO_HELMET / NO_VEST / NO_PPE / NEED_CHECK (ppe.py)
+F-03: 깊이 영상으로 position / has_position, 작업자–중장비 가장자리 거리 (depth.py)
+F-04: 거리·보호구로 위험 등급 -> /safe_rover/risk, 캡처 사진 저장 (risk.py)
+"""
+import os
+import time
+from collections import deque
+
+import cv2
+import rclpy
+from cv_bridge import CvBridge
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image
+
+from safe_rover_interfaces.msg import Detection, DetectionArray, Risk
+
+from .depth import box_depth, edge_distance, to_meters, to_point
+from .ppe import PpeTracker
+from .risk import RiskJudge, describe
+from .yolo_onnx import YoloOnnx
+
+# 모델 클래스 이름 -> 인터페이스 class_name (12/4 인터페이스 검토에서 확정, 파라미터로 바꿀 수 있음)
+DEFAULT_CLASS_MAP = [
+    'Person:person',
+    'Hardhat:helmet',
+    'NO-Hardhat:no_helmet',
+    'Safety Vest:vest',
+    'NO-Safety Vest:no_vest',
+    'machinery:excavator',
+]
+
+COLORS = {'person': (255, 200, 0), 'helmet': (0, 200, 0), 'vest': (0, 200, 0),
+          'no_helmet': (0, 0, 255), 'no_vest': (0, 0, 255), 'excavator': (0, 200, 255)}
+
+
+class DetectorNode(Node):
+    def __init__(self):
+        super().__init__('safe_rover_detector')
+        self.declare_parameter('model_path', '/home/ubuntu/share/tmp/saferover_models/ppe_v3_320.onnx')
+        self.declare_parameter('image_topic', '/depth_cam/rgb/image_raw')
+        self.declare_parameter('conf', 0.5)              # 신뢰도 기준 (F-01 초안 0.5)
+        self.declare_parameter('class_conf', ['no_helmet:0.3', 'excavator:0.4'])   # 클래스별 기준 (v3에서 no_helmet 신뢰도가 낮음, 12/4)
+        self.declare_parameter('iou', 0.45)              # 겹침 제거 기준
+        self.declare_parameter('threads', 3)             # onnxruntime 스레드
+        self.declare_parameter('class_map', DEFAULT_CLASS_MAP)
+        self.declare_parameter('publish_debug_image', False)   # 상자 그린 영상(jpg) 발행 여부
+        self.declare_parameter('camera_timeout', 3.0)    # 이 시간(초) 동안 영상이 없으면 경고 (CAMERA_LOST)
+        self.declare_parameter('ppe_confirm_frames', 5)  # F-02: 연속 N프레임 같은 판정이면 확정
+        self.declare_parameter('head_ratio', 0.33)       # F-02: 사람 상자 위쪽 몇 %를 머리로 볼지
+        self.declare_parameter('depth_topic', '/depth_cam/depth/image_raw')     # F-03: 컬러에 정렬된 깊이 (depth_registration:=true)
+        self.declare_parameter('info_topic', '/depth_cam/rgb/camera_info')      # F-03: 정렬된 깊이는 컬러 카메라 내부값을 씀
+        self.declare_parameter('danger_distance', 0.5)   # F-04: 이 거리(m) 이내 위험
+        self.declare_parameter('caution_distance', 1.0)  # F-04: 이 거리(m) 이내 주의
+        self.declare_parameter('repeat_sec', 10.0)       # F-04: 같은 사건 재발행 금지 시간(초)
+        self.declare_parameter('capture_dir', '/home/ubuntu/share/tmp/saferover_captures')   # F-04: 위험 캡처 저장 폴더
+        self.declare_parameter('depth_max_age', 0.2)     # F-03: 컬러와 깊이 시각 차이가 이보다 크면 깊이를 쓰지 않음(초)
+
+        g = lambda n: self.get_parameter(n).value  # noqa: E731
+        self.class_map = dict(s.split(':', 1) for s in g('class_map'))
+        self.conf = float(g('conf'))
+        self.class_conf = {k: float(v) for k, v in (s.split(':', 1) for s in g('class_conf') if s)}
+        min_conf = min([self.conf] + list(self.class_conf.values()))   # 모델에서는 가장 낮은 기준으로 받고, 아래에서 클래스별로 거름
+        self.camera_timeout = float(g('camera_timeout'))
+        self.debug = bool(g('publish_debug_image'))
+
+        self.ppe = PpeTracker(g('ppe_confirm_frames'))
+        self.risk = RiskJudge(g('danger_distance'), g('caution_distance'), g('repeat_sec'))
+        self.capture_dir = g('capture_dir')
+        os.makedirs(self.capture_dir, exist_ok=True)
+        self.head_ratio = float(g('head_ratio'))
+        self.yolo = YoloOnnx(g('model_path'), min_conf, g('iou'), g('threads'))
+        self.get_logger().info('모델: {} (입력 {}), 클래스: {}'.format(
+            g('model_path'), self.yolo.size, list(self.yolo.names.values())))
+
+        self.bridge = CvBridge()
+        self.latest = None            # 가장 최근 영상 메시지 (처리 전)
+        self.last_rx = time.time()
+        self.lost_warned = False
+        self.n_done, self.t_stat = 0, time.time()
+        self.depth_buf = deque(maxlen=15)   # 최근 깊이 메시지 (stamp 초, msg) 약 0.6초 분량
+        self.k = None                 # camera_info.k
+        self.depth_max_age = float(g('depth_max_age'))
+        self.min_distance = None      # 이번 프레임 작업자–중장비 최소 거리 (m, F-04에서 사용)
+
+        self.pub = self.create_publisher(DetectionArray, '/safe_rover/detections', 10)
+        self.risk_pub = self.create_publisher(Risk, '/safe_rover/risk', 10)
+        self.dbg_pub = self.create_publisher(CompressedImage, '/safe_rover/detections/image/compressed', 1) \
+            if self.debug else None
+        self.create_subscription(Image, g('image_topic'), self.on_image, qos_profile_sensor_data)
+        self.create_subscription(Image, g('depth_topic'), self.on_depth, qos_profile_sensor_data)
+        self.create_subscription(CameraInfo, g('info_topic'), self.on_info, qos_profile_sensor_data)
+        self.create_timer(0.02, self.step)          # 새 영상이 있을 때만 추론 (가장 최근 1장만)
+        self.get_logger().info('영상 대기: {}'.format(g('image_topic')))
+
+    def on_image(self, msg):
+        self.latest = msg
+        self.last_rx = time.time()
+        if self.lost_warned:
+            self.get_logger().info('영상 다시 수신')
+            self.lost_warned = False
+
+    def draw(self, frame, out):
+        for d in out.detections:
+            c = COLORS.get(d.class_name, (200, 200, 200))
+            cv2.rectangle(frame, (d.x_min, d.y_min), (d.x_max, d.y_max), c, 2)
+            label = '{} {:.2f}{}'.format(d.class_name, d.confidence, ' ' + d.ppe_status if d.ppe_status else '')
+            cv2.putText(frame, label, (d.x_min, max(12, d.y_min - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, c, 1)
+        if self.min_distance is not None:
+            cv2.putText(frame, 'distance {:.2f} m'.format(self.min_distance), (8, 20),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+        return frame
+
+    def publish_risk(self, msg, frame, out, ev):
+        level, rtype, dist = ev
+        r = Risk()
+        r.header = msg.header
+        r.level, r.type, r.distance = level, rtype, float(dist)
+        r.description = describe(level, rtype, dist)
+        name = time.strftime('%Y%m%d_%H%M%S') + '_{}_{}.jpg'.format(level, rtype)
+        path = os.path.join(self.capture_dir, name)
+        if cv2.imwrite(path, self.draw(frame.copy(), out)):
+            r.image_path = path
+        else:
+            self.get_logger().warn('캡처 저장 실패: {}'.format(path))
+        self.risk_pub.publish(r)
+        self.get_logger().info('위험 발행: 등급 {} {} ({})'.format(level, rtype, r.description))
+
+    def on_depth(self, msg):
+        self.depth_buf.append((msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, msg))
+
+    def on_info(self, msg):
+        if self.k is None:
+            self.get_logger().info('카메라 내부값 수신: fx {:.1f}, cx {:.1f}'.format(msg.k[0], msg.k[2]))
+        self.k = list(msg.k)
+
+    def step(self):
+        if self.latest is None:
+            if time.time() - self.last_rx > self.camera_timeout and not self.lost_warned:
+                self.get_logger().warn('CAMERA_LOST: {:.0f}초 동안 영상 없음'.format(self.camera_timeout))
+                self.lost_warned = True
+            return
+        msg, self.latest = self.latest, None
+        frame = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
+        dets = self.yolo.detect(frame)
+
+        out = DetectionArray()
+        out.header = msg.header                     # 영상 시각·좌표계 그대로 (깊이와 맞출 때 필요)
+        for name, conf, x1, y1, x2, y2 in dets:
+            cname = self.class_map.get(name, name)
+            if conf < self.class_conf.get(cname, self.conf):
+                continue
+            d = Detection()
+            d.class_name = cname
+            d.confidence = conf
+            d.x_min, d.y_min, d.x_max, d.y_max = x1, y1, x2, y2
+            d.has_position = False                  # F-03에서 채움
+            d.ppe_status = ''
+            out.detections.append(d)
+
+        # F-03 깊이: 상자 안쪽 중앙값 -> 3차원 위치, 작업자–중장비 가장자리 거리
+        # YOLO 계산(약 0.3초) 동안 깊이가 계속 들어오므로, 보관한 것 중 컬러와 시각이 가장 가까운 깊이를 고름
+        depth_m = None
+        if self.depth_buf and self.k is not None:
+            t_img = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            t_d, dmsg = min(list(self.depth_buf), key=lambda e: abs(e[0] - t_img))
+            if abs(t_d - t_img) <= self.depth_max_age:
+                depth_m = to_meters(self.bridge.imgmsg_to_cv2(dmsg, 'passthrough'), dmsg.encoding)
+        zs = {}
+        if depth_m is not None:
+            sx, sy = depth_m.shape[1] / frame.shape[1], depth_m.shape[0] / frame.shape[0]   # 깊이·컬러 크기가 다를 때
+            for i, d in enumerate(out.detections):
+                z = box_depth(depth_m, (d.x_min * sx, d.y_min * sy, d.x_max * sx, d.y_max * sy))
+                if z is None:
+                    continue
+                zs[i] = z
+                x, y, _ = to_point((d.x_min + d.x_max) / 2.0, (d.y_min + d.y_max) / 2.0, z, self.k)
+                d.position.x, d.position.y, d.position.z = x, y, z
+                d.has_position = True
+        self.min_distance = None
+        person_dist = {}             # 사람 detection id -> 가장 가까운 중장비까지 거리
+        for i, p in enumerate(out.detections):
+            if p.class_name != 'person' or i not in zs:
+                continue
+            for j, e in enumerate(out.detections):
+                if e.class_name != 'excavator' or j not in zs:
+                    continue
+                dist = edge_distance((p.x_min, p.y_min, p.x_max, p.y_max), zs[i],
+                                     (e.x_min, e.y_min, e.x_max, e.y_max), zs[j], self.k)
+                if id(p) not in person_dist or dist < person_dist[id(p)]:
+                    person_dist[id(p)] = dist
+                if self.min_distance is None or dist < self.min_distance:
+                    self.min_distance = dist
+
+        # F-02 보호구 판정: 사람마다 머리·몸통 위치의 보호구 상자로 판정, 연속 N프레임이면 확정
+        persons = [d for d in out.detections if d.class_name == 'person']
+        items = [(d.class_name, d.confidence, (d.x_min, d.y_min, d.x_max, d.y_max))
+                 for d in out.detections if d.class_name != 'person']
+        statuses = self.ppe.update([(d.x_min, d.y_min, d.x_max, d.y_max) for d in persons], items,
+                                   head_ratio=self.head_ratio)
+        for d, st in zip(persons, statuses):
+            d.ppe_status = st
+
+        # F-04 위험 등급: 사람마다 (보호구 판정, 중장비까지 거리) -> 가장 높은 등급, 같은 사건 10초 재발행 금지
+        ev = self.risk.judge([(d.ppe_status, person_dist.get(id(d))) for d in persons])
+        if ev is not None and self.risk.should_publish(ev[0], ev[1], time.time()):
+            self.publish_risk(msg, frame, out, ev)
+        self.pub.publish(out)
+
+        if self.dbg_pub is not None:
+            frame = self.draw(frame, out)
+            img = CompressedImage()
+            img.header, img.format = msg.header, 'jpeg'
+            img.data = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
+            self.dbg_pub.publish(img)
+
+        self.n_done += 1
+        if time.time() - self.t_stat >= 10.0:
+            self.get_logger().info('처리 {:.1f} FPS, 마지막 탐지 {}개, 깊이 {}, 작업자–중장비 {}'.format(
+                self.n_done / (time.time() - self.t_stat), len(out.detections),
+                '있음' if depth_m is not None else '없음',
+                '{:.2f} m'.format(self.min_distance) if self.min_distance is not None else '-'))
+            self.n_done, self.t_stat = 0, time.time()
+
+
+def main():
+    rclpy.init()
+    node = DetectorNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
