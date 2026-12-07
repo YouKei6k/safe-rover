@@ -234,3 +234,6 @@ datasets/
 
 # 카메라·ROS 실행 로그 (대문자)
 Log/
+
+admin_pc/node_modules/
+admin_pc/dist/
