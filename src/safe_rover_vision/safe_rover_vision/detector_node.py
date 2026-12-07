@@ -9,6 +9,7 @@
 F-02: 사람(person)의 ppe_status = OK / NO_HELMET / NO_VEST / NO_PPE / NEED_CHECK (ppe.py)
 F-03: 깊이 영상으로 position / has_position, 작업자–중장비 가장자리 거리 (depth.py)
 F-04: 거리·보호구로 위험 등급 -> /safe_rover/risk, 캡처 사진 저장 (risk.py)
+      팔이 PATROL 자세(지점에서 감시 중)일 때만 위험을 판단 (이동 중 HOME 자세에서는 판단 안 함, 12/7 회의)
 """
 import os
 import time
@@ -27,6 +28,11 @@ from .depth import box_depth, edge_distance, to_meters, to_point
 from .ppe import PpeTracker
 from .risk import RiskJudge, describe
 from .yolo_onnx import YoloOnnx
+
+try:                                                   # 팔 서보 상태 (Hiwonder servo_controller)
+    from servo_controller_msgs.msg import ServoStateList
+except ImportError:
+    ServoStateList = None
 
 # 모델 클래스 이름 -> 인터페이스 class_name (12/4 인터페이스 검토에서 확정, 파라미터로 바꿀 수 있음)
 DEFAULT_CLASS_MAP = [
@@ -62,6 +68,11 @@ class DetectorNode(Node):
         self.declare_parameter('caution_distance', 1.0)  # F-04: 이 거리(m) 이내 주의
         self.declare_parameter('repeat_sec', 10.0)       # F-04: 같은 사건 재발행 금지 시간(초)
         self.declare_parameter('capture_dir', '/home/ubuntu/share/tmp/saferover_captures')   # F-04: 위험 캡처 저장 폴더
+        self.declare_parameter('pose_gate', True)        # F-04: PATROL 자세일 때만 위험 판단
+        self.declare_parameter('servo_topic', '/controller_manager/servo_states')
+        self.declare_parameter('patrol_pose', [500, 600, 250, 317, 500])   # 서보 1~5번 (12/2 확정)
+        self.declare_parameter('pose_tolerance', 25)     # 서보 값 허용 오차 (약 6도)
+        self.declare_parameter('pose_timeout', 2.0)      # 이 시간(초) 동안 서보 상태가 없으면 자세를 모름 -> 판단 안 함
         self.declare_parameter('depth_max_age', 0.2)     # F-03: 컬러와 깊이 시각 차이가 이보다 크면 깊이를 쓰지 않음(초)
 
         g = lambda n: self.get_parameter(n).value  # noqa: E731
@@ -75,6 +86,14 @@ class DetectorNode(Node):
         self.ppe = PpeTracker(g('ppe_confirm_frames'))
         self.risk = RiskJudge(g('danger_distance'), g('caution_distance'), g('repeat_sec'))
         self.capture_dir = g('capture_dir')
+        self.pose_gate = bool(g('pose_gate'))
+        self.patrol_pose = [int(v) for v in g('patrol_pose')]
+        self.pose_tol = int(g('pose_tolerance'))
+        self.pose_timeout = float(g('pose_timeout'))
+        self.arm, self.arm_time = {}, 0.0
+        if self.pose_gate and ServoStateList is None:
+            self.get_logger().warn('servo_controller_msgs가 없어 팔 자세 확인 없이 위험을 판단합니다 (pose_gate 끔)')
+            self.pose_gate = False
         os.makedirs(self.capture_dir, exist_ok=True)
         self.head_ratio = float(g('head_ratio'))
         self.yolo = YoloOnnx(g('model_path'), min_conf, g('iou'), g('threads'))
@@ -90,6 +109,7 @@ class DetectorNode(Node):
         self.k = None                 # camera_info.k
         self.depth_max_age = float(g('depth_max_age'))
         self.min_distance = None      # 이번 프레임 작업자–중장비 최소 거리 (m, F-04에서 사용)
+        self.last_arm = 'UNKNOWN'
 
         self.pub = self.create_publisher(DetectionArray, '/safe_rover/detections', 10)
         self.risk_pub = self.create_publisher(Risk, '/safe_rover/risk', 10)
@@ -98,6 +118,8 @@ class DetectorNode(Node):
         self.create_subscription(Image, g('image_topic'), self.on_image, qos_profile_sensor_data)
         self.create_subscription(Image, g('depth_topic'), self.on_depth, qos_profile_sensor_data)
         self.create_subscription(CameraInfo, g('info_topic'), self.on_info, qos_profile_sensor_data)
+        if self.pose_gate:
+            self.create_subscription(ServoStateList, g('servo_topic'), self.on_servo, 10)
         self.create_timer(0.02, self.step)          # 새 영상이 있을 때만 추론 (가장 최근 1장만)
         self.get_logger().info('영상 대기: {}'.format(g('image_topic')))
 
@@ -133,6 +155,21 @@ class DetectorNode(Node):
             self.get_logger().warn('캡처 저장 실패: {}'.format(path))
         self.risk_pub.publish(r)
         self.get_logger().info('위험 발행: 등급 {} {} ({})'.format(level, rtype, r.description))
+
+    def on_servo(self, msg):
+        self.arm = {int(sv.id): int(sv.position) for sv in msg.servo_state}
+        self.arm_time = time.time()
+
+    def arm_state(self):
+        """'PATROL' / 'OTHER' / 'UNKNOWN'(서보 상태가 안 옴)"""
+        if not self.pose_gate:
+            return 'PATROL'
+        if time.time() - self.arm_time > self.pose_timeout or not self.arm:
+            return 'UNKNOWN'
+        for sid, target in enumerate(self.patrol_pose, start=1):
+            if sid not in self.arm or abs(self.arm[sid] - target) > self.pose_tol:
+                return 'OTHER'
+        return 'PATROL'
 
     def on_depth(self, msg):
         self.depth_buf.append((msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, msg))
@@ -210,9 +247,13 @@ class DetectorNode(Node):
             d.ppe_status = st
 
         # F-04 위험 등급: 사람마다 (보호구 판정, 중장비까지 거리) -> 가장 높은 등급, 같은 사건 10초 재발행 금지
-        ev = self.risk.judge([(d.ppe_status, person_dist.get(id(d))) for d in persons])
-        if ev is not None and self.risk.should_publish(ev[0], ev[1], time.time()):
-            self.publish_risk(msg, frame, out, ev)
+        self.last_arm = self.arm_state()
+        if self.last_arm == 'PATROL':          # 이동 중(HOME)이나 자세를 모를 때는 판단하지 않음
+            ev = self.risk.judge([(d.ppe_status, person_dist.get(id(d))) for d in persons])
+            if ev is not None and self.risk.should_publish(ev[0], ev[1], time.time()):
+                self.publish_risk(msg, frame, out, ev)
+        else:
+            self.risk.prox_count = 0             # 감시를 다시 시작하면 거리 연속 횟수도 처음부터
         self.pub.publish(out)
 
         if self.dbg_pub is not None:
@@ -224,10 +265,11 @@ class DetectorNode(Node):
 
         self.n_done += 1
         if time.time() - self.t_stat >= 10.0:
-            self.get_logger().info('처리 {:.1f} FPS, 마지막 탐지 {}개, 깊이 {}, 작업자–중장비 {}'.format(
+            self.get_logger().info('처리 {:.1f} FPS, 마지막 탐지 {}개, 깊이 {}, 작업자–중장비 {}, 팔 {}'.format(
                 self.n_done / (time.time() - self.t_stat), len(out.detections),
                 '있음' if depth_m is not None else '없음',
-                '{:.2f} m'.format(self.min_distance) if self.min_distance is not None else '-'))
+                '{:.2f} m'.format(self.min_distance) if self.min_distance is not None else '-',
+                {'PATROL': 'PATROL(판단함)', 'OTHER': 'PATROL 아님(판단 안 함)', 'UNKNOWN': '서보 상태 없음(판단 안 함)'}[self.last_arm]))
             self.n_done, self.t_stat = 0, time.time()
 
 
