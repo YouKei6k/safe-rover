@@ -29,10 +29,10 @@ from .ppe import PpeTracker
 from .risk import RiskJudge, describe
 from .yolo_onnx import YoloOnnx
 
-try:                                                   # 팔 서보 상태 (Hiwonder servo_controller)
-    from servo_controller_msgs.msg import ServoStateList
+try:                                                   # 팔 서보 명령 (Hiwonder ros_robot_controller)
+    from ros_robot_controller_msgs.msg import ServosPosition
 except ImportError:
-    ServoStateList = None
+    ServosPosition = None
 
 # 모델 클래스 이름 -> 인터페이스 class_name (12/4 인터페이스 검토에서 확정, 파라미터로 바꿀 수 있음)
 DEFAULT_CLASS_MAP = [
@@ -69,10 +69,10 @@ class DetectorNode(Node):
         self.declare_parameter('repeat_sec', 10.0)       # F-04: 같은 사건 재발행 금지 시간(초)
         self.declare_parameter('capture_dir', '/home/ubuntu/share/tmp/saferover_captures')   # F-04: 위험 캡처 저장 폴더
         self.declare_parameter('pose_gate', True)        # F-04: PATROL 자세일 때만 위험 판단
-        self.declare_parameter('servo_topic', '/controller_manager/servo_states')
+        # servo_states는 실제 값이 아니라 항상 500을 보내므로(12/7 확인), 팔에 보낸 명령으로 자세를 추적
+        self.declare_parameter('servo_topic', '/ros_robot_controller/bus_servo/set_position')
         self.declare_parameter('patrol_pose', [500, 600, 250, 317, 500])   # 서보 1~5번 (12/2 확정)
         self.declare_parameter('pose_tolerance', 25)     # 서보 값 허용 오차 (약 6도)
-        self.declare_parameter('pose_timeout', 2.0)      # 이 시간(초) 동안 서보 상태가 없으면 자세를 모름 -> 판단 안 함
         self.declare_parameter('depth_max_age', 0.2)     # F-03: 컬러와 깊이 시각 차이가 이보다 크면 깊이를 쓰지 않음(초)
 
         g = lambda n: self.get_parameter(n).value  # noqa: E731
@@ -89,10 +89,9 @@ class DetectorNode(Node):
         self.pose_gate = bool(g('pose_gate'))
         self.patrol_pose = [int(v) for v in g('patrol_pose')]
         self.pose_tol = int(g('pose_tolerance'))
-        self.pose_timeout = float(g('pose_timeout'))
-        self.arm, self.arm_time = {}, 0.0
-        if self.pose_gate and ServoStateList is None:
-            self.get_logger().warn('servo_controller_msgs가 없어 팔 자세 확인 없이 위험을 판단합니다 (pose_gate 끔)')
+        self.arm, self.arm_until = {}, 0.0   # 마지막으로 보낸 서보 값, 그 동작이 끝나는 시각
+        if self.pose_gate and ServosPosition is None:
+            self.get_logger().warn('ros_robot_controller_msgs가 없어 팔 자세 확인 없이 위험을 판단합니다 (pose_gate 끔)')
             self.pose_gate = False
         os.makedirs(self.capture_dir, exist_ok=True)
         self.head_ratio = float(g('head_ratio'))
@@ -105,7 +104,9 @@ class DetectorNode(Node):
         self.last_rx = time.time()
         self.lost_warned = False
         self.n_done, self.t_stat = 0, time.time()
-        self.depth_buf = deque(maxlen=15)   # 최근 깊이 메시지 (stamp 초, msg) 약 0.6초 분량
+        self.depth_buf = deque(maxlen=15)   # 최근 깊이 메시지 (stamp 초, 도착 시각, msg) 약 0.5초 분량
+        self.latest_rx = 0.0          # 처리할 영상이 도착한 시각
+        self.depth_how = '없음' 
         self.k = None                 # camera_info.k
         self.depth_max_age = float(g('depth_max_age'))
         self.min_distance = None      # 이번 프레임 작업자–중장비 최소 거리 (m, F-04에서 사용)
@@ -119,13 +120,13 @@ class DetectorNode(Node):
         self.create_subscription(Image, g('depth_topic'), self.on_depth, qos_profile_sensor_data)
         self.create_subscription(CameraInfo, g('info_topic'), self.on_info, qos_profile_sensor_data)
         if self.pose_gate:
-            self.create_subscription(ServoStateList, g('servo_topic'), self.on_servo, 10)
+            self.create_subscription(ServosPosition, g('servo_topic'), self.on_servo, 10)
         self.create_timer(0.02, self.step)          # 새 영상이 있을 때만 추론 (가장 최근 1장만)
         self.get_logger().info('영상 대기: {}'.format(g('image_topic')))
 
     def on_image(self, msg):
         self.latest = msg
-        self.last_rx = time.time()
+        self.last_rx = self.latest_rx = time.time()
         if self.lost_warned:
             self.get_logger().info('영상 다시 수신')
             self.lost_warned = False
@@ -157,22 +158,25 @@ class DetectorNode(Node):
         self.get_logger().info('위험 발행: 등급 {} {} ({})'.format(level, rtype, r.description))
 
     def on_servo(self, msg):
-        self.arm = {int(sv.id): int(sv.position) for sv in msg.servo_state}
-        self.arm_time = time.time()
+        for sp in msg.position:                 # 일부 서보만 보낸 명령도 있으므로 덮어쓰기
+            self.arm[int(sp.id)] = int(sp.position)
+        self.arm_until = time.time() + float(msg.duration)
 
     def arm_state(self):
-        """'PATROL' / 'OTHER' / 'UNKNOWN'(서보 상태가 안 옴)"""
+        """'PATROL' / 'OTHER' / 'MOVING'(움직이는 중) / 'UNKNOWN'(노드 시작 후 팔 명령이 없음)"""
         if not self.pose_gate:
             return 'PATROL'
-        if time.time() - self.arm_time > self.pose_timeout or not self.arm:
+        if not self.arm:
             return 'UNKNOWN'
+        if time.time() < self.arm_until:
+            return 'MOVING'
         for sid, target in enumerate(self.patrol_pose, start=1):
             if sid not in self.arm or abs(self.arm[sid] - target) > self.pose_tol:
                 return 'OTHER'
         return 'PATROL'
 
     def on_depth(self, msg):
-        self.depth_buf.append((msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, msg))
+        self.depth_buf.append((msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, time.time(), msg))
 
     def on_info(self, msg):
         if self.k is None:
@@ -186,6 +190,7 @@ class DetectorNode(Node):
                 self.lost_warned = True
             return
         msg, self.latest = self.latest, None
+        t_rx = self.latest_rx
         frame = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
         dets = self.yolo.detect(frame)
 
@@ -205,12 +210,26 @@ class DetectorNode(Node):
 
         # F-03 깊이: 상자 안쪽 중앙값 -> 3차원 위치, 작업자–중장비 가장자리 거리
         # YOLO 계산(약 0.3초) 동안 깊이가 계속 들어오므로, 보관한 것 중 컬러와 시각이 가장 가까운 깊이를 고름
-        depth_m = None
+        # 시각(stamp)이 안 맞으면(컬러·깊이 시계가 다를 때) 도착 시각이 가장 가까운 깊이를 씀
+        depth_m, dmsg = None, None
         if self.depth_buf and self.k is not None:
+            buf = list(self.depth_buf)
             t_img = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-            t_d, dmsg = min(list(self.depth_buf), key=lambda e: abs(e[0] - t_img))
+            t_d, _, m = min(buf, key=lambda e: abs(e[0] - t_img))
             if abs(t_d - t_img) <= self.depth_max_age:
-                depth_m = to_meters(self.bridge.imgmsg_to_cv2(dmsg, 'passthrough'), dmsg.encoding)
+                dmsg, self.depth_how = m, '있음(시각)'
+            else:
+                _, a_d, m = min(buf, key=lambda e: abs(e[1] - t_rx))
+                if abs(a_d - t_rx) <= self.depth_max_age:
+                    dmsg, self.depth_how = m, '있음(도착, 시각차 {:.2f}s)'.format(t_d - t_img)
+                else:
+                    self.depth_how = '없음(시각차 {:.2f}s)'.format(t_d - t_img)
+        elif self.k is None:
+            self.depth_how = '없음(camera_info 없음)'
+        else:
+            self.depth_how = '없음(깊이 영상 없음)'
+        if dmsg is not None:
+            depth_m = to_meters(self.bridge.imgmsg_to_cv2(dmsg, 'passthrough'), dmsg.encoding)
         zs = {}
         if depth_m is not None:
             sx, sy = depth_m.shape[1] / frame.shape[1], depth_m.shape[0] / frame.shape[0]   # 깊이·컬러 크기가 다를 때
@@ -267,9 +286,10 @@ class DetectorNode(Node):
         if time.time() - self.t_stat >= 10.0:
             self.get_logger().info('처리 {:.1f} FPS, 마지막 탐지 {}개, 깊이 {}, 작업자–중장비 {}, 팔 {}'.format(
                 self.n_done / (time.time() - self.t_stat), len(out.detections),
-                '있음' if depth_m is not None else '없음',
+                self.depth_how,
                 '{:.2f} m'.format(self.min_distance) if self.min_distance is not None else '-',
-                {'PATROL': 'PATROL(판단함)', 'OTHER': 'PATROL 아님(판단 안 함)', 'UNKNOWN': '서보 상태 없음(판단 안 함)'}[self.last_arm]))
+                {'PATROL': 'PATROL(판단함)', 'OTHER': 'PATROL 아님(판단 안 함)', 'MOVING': '움직이는 중(판단 안 함)',
+                 'UNKNOWN': '명령 받은 적 없음 - arm_patrol 필요(판단 안 함)'}[self.last_arm]))
             self.n_done, self.t_stat = 0, time.time()
 
 
