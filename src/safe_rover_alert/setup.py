@@ -15,7 +15,7 @@ setup(
     zip_safe=True,
     maintainer='ubuntu',
     maintainer_email='bethe0000@gmail.com',
-    description='TODO: Package description',
+    description='SAFE ROVER field alarm handling',
     license='TODO: License declaration',
     extras_require={
         'test': [
@@ -24,6 +24,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
+            'field_alarm = safe_rover_alert.field_alarm:main',
+            'buzzer_test = safe_rover_alert.buzzer_test:main',
         ],
     },
 )
