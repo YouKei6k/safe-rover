@@ -15,7 +15,7 @@ setup(
     zip_safe=True,
     maintainer='ubuntu',
     maintainer_email='bethe0000@gmail.com',
-    description='SAFE ROVER vision: YOLO(ONNX) detection',
+    description='SAFE ROVER vision: YOLO(ONNX) detection, risk stop',
     license='MIT',
     extras_require={
         'test': [
@@ -25,6 +25,7 @@ setup(
     entry_points={
         'console_scripts': [
             'detector = safe_rover_vision.detector_node:main',
+            'risk_stop = safe_rover_vision.stop_node:main',
         ],
     },
 )
