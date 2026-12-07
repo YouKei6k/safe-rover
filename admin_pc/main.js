@@ -17,9 +17,9 @@ const $ = (id) => document.getElementById(id);
 const state = {
   ros: null,
   topics: [],
-  patrolActionClient: null,
+  patrolAction: null,
   resumeService: null,
-  patrolGoal: null,
+  patrolGoalId: null,
   cancelRequested: false,
   disconnecting: false,
   autoReconnectEnabled: false,
@@ -83,9 +83,9 @@ function scheduleReconnect() {
       state.ros = null;
       state.topics.forEach((topic) => topic.unsubscribe());
       state.topics = [];
-      state.patrolActionClient = null;
+      state.patrolAction = null;
       state.resumeService = null;
-      state.patrolGoal = null;
+      state.patrolGoalId = null;
       state.cancelRequested = false;
       staleRos.close();
       setRosConnected(false);
@@ -175,10 +175,10 @@ function onPatrolStatus(message) {
 }
 
 function renderPatrolControls() {
-  const connected = Boolean(state.ros && state.patrolActionClient && state.resumeService);
+  const connected = Boolean(state.ros && state.patrolAction && state.resumeService);
   const statusFresh = Boolean(state.lastPatrolAt && Date.now() - state.lastPatrolAt <= 3000);
   const patrolState = state.latestPatrol ? Number(state.latestPatrol.state) : PATROL_STATE.IDLE;
-  const goalActive = Boolean(state.patrolGoal);
+  const goalActive = Boolean(state.patrolGoalId);
   $('startPatrolButton').disabled = !connected || !statusFresh || goalActive || ![PATROL_STATE.IDLE, PATROL_STATE.DONE, PATROL_STATE.ERROR].includes(patrolState);
   $('pausePatrolButton').disabled = !connected || !statusFresh || state.cancelRequested || (patrolState !== PATROL_STATE.PATROLLING && !goalActive);
   $('resumePatrolButton').disabled = !connected || !statusFresh || patrolState !== PATROL_STATE.PAUSED;
@@ -187,57 +187,59 @@ function renderPatrolControls() {
 }
 
 function startPatrol() {
-  if (!state.patrolActionClient || $('startPatrolButton').disabled) return;
-  const goal = new ROSLIB.Goal({
-    actionClient: state.patrolActionClient,
-    goalMessage: { points: [], laps: 0 },
-  });
-  state.patrolGoal = goal;
+  if (!state.patrolAction || $('startPatrolButton').disabled) return;
   state.cancelRequested = false;
-  goal.on('feedback', (feedback) => {
-    if (feedback.current_point) $('currentPoint').textContent = feedback.current_point;
-  });
-  goal.on('result', (result) => {
-    if (state.patrolGoal === goal) state.patrolGoal = null;
-    const wasCanceled = state.cancelRequested || Number(state.latestPatrol?.state) === PATROL_STATE.PAUSED;
-    state.cancelRequested = false;
-    const message = wasCanceled
-      ? '순찰 액션을 취소했습니다. 재개 버튼으로 이어서 진행할 수 있습니다.'
-      : result.success
-      ? `순찰 액션 완료 (${result.completed_laps ?? 0}회)`
-      : `순찰 액션 실패: ${result.reason || '원인 미상'}`;
-    setConnectionMessage(message);
-    renderPatrolControls();
-  });
-  goal.on('status', (status) => {
-    if ([4, 5, 8].includes(Number(status?.status))) {
-      if (state.patrolGoal === goal) state.patrolGoal = null;
-      renderPatrolControls();
-    }
-  });
+  let goalId = null;
+
   try {
-    goal.send();
+    goalId = state.patrolAction.sendGoal(
+      { points: [], laps: 0 },
+      (result) => {
+        if (state.patrolGoalId === goalId) state.patrolGoalId = null;
+        const wasCanceled = state.cancelRequested || Number(state.latestPatrol?.state) === PATROL_STATE.PAUSED;
+        state.cancelRequested = false;
+        const message = wasCanceled
+          ? '순찰 액션을 취소했습니다. 재개 버튼으로 이어서 진행할 수 있습니다.'
+          : result.success
+          ? '순찰 액션 완료 (' + (result.completed_laps ?? 0) + '회)'
+          : '순찰 액션 실패: ' + (result.reason || '원인 미상');
+        setConnectionMessage(message);
+        renderPatrolControls();
+      },
+      (feedback) => {
+        if (feedback.current_point) $('currentPoint').textContent = feedback.current_point;
+      },
+      (error) => {
+        if (state.patrolGoalId === goalId) state.patrolGoalId = null;
+        const wasCanceled = state.cancelRequested || Number(state.latestPatrol?.state) === PATROL_STATE.PAUSED;
+        state.cancelRequested = false;
+        setConnectionMessage(wasCanceled
+          ? '순찰 액션을 취소했습니다. 재개 버튼으로 이어서 진행할 수 있습니다.'
+          : '순찰 액션 실패: ' + (error || '원인 미상'));
+        renderPatrolControls();
+      },
+    );
+    state.patrolGoalId = goalId;
     setConnectionMessage('순찰 시작 명령을 보냈습니다. 로봇 상태 토픽을 확인하세요.');
   } catch (error) {
-    state.patrolGoal = null;
-    setConnectionMessage(`순찰 시작 명령 실패: ${error.message}`);
+    state.patrolGoalId = null;
+    setConnectionMessage('순찰 시작 명령 실패: ' + error.message);
   }
   renderPatrolControls();
 }
 
 function pausePatrol() {
-  if (!state.patrolActionClient || $('pausePatrolButton').disabled) return;
+  if (!state.patrolAction || $('pausePatrolButton').disabled) return;
   try {
-    if (state.patrolGoal) state.patrolGoal.cancel();
-    else state.patrolActionClient.cancel();
+    if (state.patrolGoalId) state.patrolAction.cancelGoal(state.patrolGoalId);
+    else state.patrolAction.cancelAllGoals();
     state.cancelRequested = true;
     setConnectionMessage('순찰 액션 취소 명령을 보냈습니다. 상태 토픽에서 일시 정지를 확인하세요.');
     renderPatrolControls();
   } catch (error) {
-    setConnectionMessage(`순찰 취소 명령 실패: ${error.message}`);
+    setConnectionMessage('순찰 취소 명령 실패: ' + error.message);
   }
 }
-
 function resumePatrol() {
   if (!state.resumeService || $('resumePatrolButton').disabled) return;
   try {
@@ -355,9 +357,9 @@ function connectRos({ automatic = false } = {}) {
     state.ros = null;
     state.topics.forEach((topic) => topic.unsubscribe());
     state.topics = [];
-    state.patrolActionClient = null;
+    state.patrolAction = null;
     state.resumeService = null;
-    state.patrolGoal = null;
+    state.patrolGoalId = null;
     state.cancelRequested = false;
     ros.close();
     setRosConnected(false);
@@ -391,10 +393,10 @@ function connectRos({ automatic = false } = {}) {
     $('alarmStateBadge').textContent = '대기';
     $('alarmStateBadge').className = 'device-state';
     state.lastAlarmAt = 0;
-    state.patrolActionClient = new ROSLIB.ActionClient({
+    state.patrolAction = new ROSLIB.Action({
       ros,
-      serverName: DEFAULTS.patrolAction,
-      actionName: 'safe_rover_interfaces/action/Patrol',
+      name: DEFAULTS.patrolAction,
+      actionType: 'safe_rover_interfaces/action/Patrol',
     });
     state.resumeService = new ROSLIB.Service({
       ros,
@@ -420,9 +422,9 @@ function connectRos({ automatic = false } = {}) {
     }
     state.ros = null;
     state.topics = [];
-    state.patrolActionClient = null;
+    state.patrolAction = null;
     state.resumeService = null;
-    state.patrolGoal = null;
+    state.patrolGoalId = null;
     state.cancelRequested = false;
     setRosConnected(false);
     if (!state.disconnecting) scheduleReconnect();
