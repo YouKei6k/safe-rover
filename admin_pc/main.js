@@ -8,7 +8,6 @@ const DEFAULTS = {
   detectionTopic: '/safe_rover/detections',
   imageTopic: '/depth_cam/rgb/image_raw/compressed',
   patrolAction: '/safe_rover/patrol',
-  resumeService: '/safe_rover/resume',
 };
 const PATROL_STATE = { IDLE: 0, PATROLLING: 1, PAUSED: 2, DONE: 3, ERROR: 4 };
 const STORAGE_KEY = 'safe-rover-admin-events-v1';
@@ -18,7 +17,6 @@ const state = {
   ros: null,
   topics: [],
   patrolAction: null,
-  resumeService: null,
   patrolGoalId: null,
   cancelRequested: false,
   disconnecting: false,
@@ -84,7 +82,6 @@ function scheduleReconnect() {
       state.topics.forEach((topic) => topic.unsubscribe());
       state.topics = [];
       state.patrolAction = null;
-      state.resumeService = null;
       state.patrolGoalId = null;
       state.cancelRequested = false;
       staleRos.close();
@@ -175,19 +172,21 @@ function onPatrolStatus(message) {
 }
 
 function renderPatrolControls() {
-  const connected = Boolean(state.ros && state.patrolAction && state.resumeService);
+  const connected = Boolean(state.ros && state.patrolAction);
   const statusFresh = Boolean(state.lastPatrolAt && Date.now() - state.lastPatrolAt <= 3000);
   const patrolState = state.latestPatrol ? Number(state.latestPatrol.state) : PATROL_STATE.IDLE;
   const goalActive = Boolean(state.patrolGoalId);
   $('startPatrolButton').disabled = !connected || !statusFresh || goalActive || ![PATROL_STATE.IDLE, PATROL_STATE.DONE, PATROL_STATE.ERROR].includes(patrolState);
   $('pausePatrolButton').disabled = !connected || !statusFresh || state.cancelRequested || (patrolState !== PATROL_STATE.PATROLLING && !goalActive);
-  $('resumePatrolButton').disabled = !connected || !statusFresh || patrolState !== PATROL_STATE.PAUSED;
+  $('resumePatrolButton').disabled = !connected || !statusFresh || goalActive || patrolState !== PATROL_STATE.PAUSED;
   $('controlLock').textContent = !connected ? 'ROS 연결 필요' : statusFresh ? '상태 확인됨' : '로봇 상태 대기';
   $('controlCommandStatus').textContent = !connected ? '제어 명령 대기' : statusFresh ? 'F-06 제어 인터페이스 연결' : '상태 토픽 수신 후 제어 가능';
 }
 
-function startPatrol() {
-  if (!state.patrolAction || $('startPatrolButton').disabled) return;
+function startPatrol(resume = false) {
+  // 재개(C 방식, 12/7): 일시 정지 상태에서 같은 액션 목표를 다시 보내면 순찰 노드가 마지막 지점부터 이어감
+  const button = resume ? 'resumePatrolButton' : 'startPatrolButton';
+  if (!state.patrolAction || $(button).disabled) return;
   state.cancelRequested = false;
   let goalId = null;
 
@@ -220,7 +219,7 @@ function startPatrol() {
       },
     );
     state.patrolGoalId = goalId;
-    setConnectionMessage('순찰 시작 명령을 보냈습니다. 로봇 상태 토픽을 확인하세요.');
+    setConnectionMessage(resume ? '재개 명령을 보냈습니다. 마지막 지점부터 이어서 순찰합니다.' : '순찰 시작 명령을 보냈습니다. 로봇 상태 토픽을 확인하세요.');
   } catch (error) {
     state.patrolGoalId = null;
     setConnectionMessage('순찰 시작 명령 실패: ' + error.message);
@@ -241,18 +240,7 @@ function pausePatrol() {
   }
 }
 function resumePatrol() {
-  if (!state.resumeService || $('resumePatrolButton').disabled) return;
-  try {
-    state.resumeService.callService(new ROSLIB.ServiceRequest({}), (response) => {
-      setConnectionMessage(response.success
-        ? `재개 요청 성공${response.message ? `: ${response.message}` : ''}`
-        : `재개 요청 실패${response.message ? `: ${response.message}` : ''}`);
-    }, (error) => {
-      setConnectionMessage(`재개 서비스 호출 실패: ${error?.message || '서비스 응답을 받지 못했습니다.'}`);
-    });
-  } catch (error) {
-    setConnectionMessage(`재개 서비스 호출 실패: ${error.message}`);
-  }
+  startPatrol(true);
 }
 
 function onRisk(message, { sample = false } = {}) {
@@ -358,7 +346,6 @@ function connectRos({ automatic = false } = {}) {
     state.topics.forEach((topic) => topic.unsubscribe());
     state.topics = [];
     state.patrolAction = null;
-    state.resumeService = null;
     state.patrolGoalId = null;
     state.cancelRequested = false;
     ros.close();
@@ -398,11 +385,6 @@ function connectRos({ automatic = false } = {}) {
       name: DEFAULTS.patrolAction,
       actionType: 'safe_rover_interfaces/action/Patrol',
     });
-    state.resumeService = new ROSLIB.Service({
-      ros,
-      name: DEFAULTS.resumeService,
-      serviceType: 'std_srvs/srv/Trigger',
-    });
     subscribe(DEFAULTS.riskTopic, 'safe_rover_interfaces/msg/Risk', onRisk);
     subscribe(DEFAULTS.statusTopic, 'safe_rover_interfaces/msg/PatrolStatus', onPatrolStatus);
     subscribe(DEFAULTS.alarmTopic, 'std_msgs/msg/String', onAlarmStatus);
@@ -423,7 +405,6 @@ function connectRos({ automatic = false } = {}) {
     state.ros = null;
     state.topics = [];
     state.patrolAction = null;
-    state.resumeService = null;
     state.patrolGoalId = null;
     state.cancelRequested = false;
     setRosConnected(false);
@@ -748,7 +729,7 @@ function init() {
   window.addEventListener('resize', renderDetectionOverlay);
   $('bridgeUrl').value = localStorage.getItem('safe-rover-bridge-url') || DEFAULTS.bridgeUrl;
   $('connectButton').addEventListener('click', () => connectRos());
-  $('startPatrolButton').addEventListener('click', startPatrol);
+  $('startPatrolButton').addEventListener('click', () => startPatrol(false));   // 클릭 이벤트가 resume 자리로 들어가지 않게
   $('pausePatrolButton').addEventListener('click', pausePatrol);
   $('resumePatrolButton').addEventListener('click', resumePatrol);
   $('bridgeUrl').addEventListener('change', () => localStorage.setItem('safe-rover-bridge-url', $('bridgeUrl').value.trim()));

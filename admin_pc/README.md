@@ -30,7 +30,7 @@ npm.cmd run dev
 
 ## 순찰 제어
 
-ROS 연결 후 `/safe_rover/status`에서 최근 상태를 받아야 순찰 버튼이 활성화됩니다. **순찰 시작**은 `/safe_rover/patrol` 액션에 `points: []`, `laps: 0`을 보내 구성된 모든 지점을 계속 순찰하도록 요청합니다. **일시 정지**는 현재 액션을 취소하고, **재개**는 `/safe_rover/resume`의 `std_srvs/srv/Trigger` 서비스를 호출합니다. 실제 버튼 상태는 `/safe_rover/status`의 `PatrolStatus.state`를 따릅니다. 상태 메시지가 3초 이상 오지 않으면 제어 버튼이 비활성화됩니다.
+ROS 연결 후 `/safe_rover/status`에서 최근 상태를 받아야 순찰 버튼이 활성화됩니다. **순찰 시작**은 `/safe_rover/patrol` 액션에 `points: []`, `laps: 0`을 보내 구성된 모든 지점을 계속 순찰하도록 요청합니다. **일시 정지**는 현재 액션을 취소하고, **재개**는 같은 `/safe_rover/patrol` 액션 목표를 다시 보내고, 순찰 노드는 일시 정지(PAUSED) 상태에서 목표를 받으면 마지막 지점부터 이어갑니다(12/7 결정, `/safe_rover/resume` 서비스는 쓰지 않음). 실제 버튼 상태는 `/safe_rover/status`의 `PatrolStatus.state`를 따릅니다. 상태 메시지가 3초 이상 오지 않으면 제어 버튼이 비활성화됩니다.
 
 rosbridge는 로봇과 같은 `ROS_DOMAIN_ID=27`에서 실행해야 합니다. 순찰 액션은 취소 전까지 유지되므로, rosbridge가 `send_action_goals_in_new_thread` 설정을 제공하면 `true`로 실행하세요. 그렇지 않으면 액션 처리 중 다른 rosbridge 요청이 지연될 수 있습니다. 실제 로봇에서 시작·취소·재개를 확인한 뒤 현장 시연에 사용합니다.
 
