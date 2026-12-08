@@ -1,5 +1,5 @@
 # One detected object (F-01, F-02, F-03)
-string class_name              # person, helmet, vest, excavator
+string class_name              # person, helmet, no_helmet, vest, no_vest, excavator (12/8 확정)
 float32 confidence             # 0.0 ~ 1.0
 int32 x_min                    # bounding box in image pixels
 int32 y_min
