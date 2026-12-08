@@ -73,6 +73,7 @@ class DetectorNode(Node):
         self.declare_parameter('servo_topic', '/ros_robot_controller/bus_servo/set_position')
         self.declare_parameter('patrol_pose', [500, 600, 250, 317, 500])   # 서보 1~5번 (12/2 확정)
         self.declare_parameter('pose_tolerance', 25)     # 서보 값 허용 오차 (약 6도)
+        self.declare_parameter('idle_period', 2.0)       # 팔이 PATROL이 아닐 때(주행 중) 이 간격(초)으로만 계산, 0이면 매 프레임 (CPU를 Nav2에 양보)
         self.declare_parameter('depth_max_age', 0.2)     # F-03: 컬러와 깊이 시각 차이가 이보다 크면 깊이를 쓰지 않음(초)
 
         g = lambda n: self.get_parameter(n).value  # noqa: E731
@@ -87,6 +88,9 @@ class DetectorNode(Node):
         self.risk = RiskJudge(g('danger_distance'), g('caution_distance'), g('repeat_sec'))
         self.capture_dir = g('capture_dir')
         self.pose_gate = bool(g('pose_gate'))
+        self.idle_period = float(g('idle_period'))
+        self.last_infer = 0.0
+        self.n_skip = 0
         self.patrol_pose = [int(v) for v in g('patrol_pose')]
         self.pose_tol = int(g('pose_tolerance'))
         self.arm, self.arm_until = {}, 0.0   # 마지막으로 보낸 서보 값, 그 동작이 끝나는 시각
@@ -191,6 +195,11 @@ class DetectorNode(Node):
             return
         msg, self.latest = self.latest, None
         t_rx = self.latest_rx
+        # 주행 중(팔이 PATROL 아님)에는 위험 판단을 안 하므로 YOLO도 idle_period마다 한 번만 (관리자 화면 상자는 느리게 갱신)
+        if self.idle_period > 0 and self.arm_state() != 'PATROL' and time.time() - self.last_infer < self.idle_period:
+            self.n_skip += 1
+            return
+        self.last_infer = time.time()
         frame = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
         dets = self.yolo.detect(frame)
 
@@ -284,13 +293,14 @@ class DetectorNode(Node):
 
         self.n_done += 1
         if time.time() - self.t_stat >= 10.0:
-            self.get_logger().info('처리 {:.1f} FPS, 마지막 탐지 {}개, 깊이 {}, 작업자–중장비 {}, 팔 {}'.format(
-                self.n_done / (time.time() - self.t_stat), len(out.detections),
+            self.get_logger().info('처리 {:.1f} FPS{}, 마지막 탐지 {}개, 깊이 {}, 작업자–중장비 {}, 팔 {}'.format(
+                self.n_done / (time.time() - self.t_stat),
+                ' (주행 중 절약: {}장 건너뜀)'.format(self.n_skip) if self.n_skip else '', len(out.detections),
                 self.depth_how,
                 '{:.2f} m'.format(self.min_distance) if self.min_distance is not None else '-',
                 {'PATROL': 'PATROL(판단함)', 'OTHER': 'PATROL 아님(판단 안 함)', 'MOVING': '움직이는 중(판단 안 함)',
                  'UNKNOWN': '명령 받은 적 없음 - arm_patrol 필요(판단 안 함)'}[self.last_arm]))
-            self.n_done, self.t_stat = 0, time.time()
+            self.n_done, self.n_skip, self.t_stat = 0, 0, time.time()
 
 
 def main():
