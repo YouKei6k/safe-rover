@@ -43,4 +43,4 @@ button{font:inherit;color:inherit}
 .ppe-status-badge.danger{color:#ff9a9c;border-color:#9b484e;background:#622c3266}
 .ppe-status-badge.unknown{color:#b7c2c7}
 .ppe-status-empty{font-size:8px;color:#82919a;padding:4px 0}
-.ppe-status-note{font-size:8px;line-height:1.45;color:#74848d;margin:8px 0 0}
+.ppe-status-note{font-size:8px;line-height:1.45;color:#74848d;margin:8px 0 0}.folder-state.missing{color:#ff9a9c;font-weight:600;max-width:190px}
