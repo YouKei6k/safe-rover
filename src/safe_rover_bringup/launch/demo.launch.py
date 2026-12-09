@@ -1,0 +1,68 @@
+"""SAFE ROVER 전체 실행 (중간 점검·시연용).
+
+ros2 launch safe_rover_bringup demo.launch.py                    # 순찰 = 가짜 순찰 노드(Plan B)
+ros2 launch safe_rover_bringup demo.launch.py patrol:=real       # 순찰 = 팀원 1 순찰 launch
+ros2 launch safe_rover_bringup demo.launch.py camera:=false      # 이미 켜진 것은 false로 빼기
+
+켜지는 것: 카메라(깊이 정렬) · controller(바퀴·팔·부저) · rosbridge(액션·서비스 별도 스레드)
+         · 부저 노드 · 비전(탐지 v4 + 위험 시 정지 + 팔 자세 서비스) · 순찰 노드
+먼저 할 것(로봇 본체, 매번): sudo systemctl stop start_app_node.service
+켠 뒤: 관리자 화면 ws://192.168.0.7:9090 연결 → 순찰 시작. 팔은 순찰 노드가 지점에서 PATROL로 올림
+       (가짜 순찰 노드는 팔을 안 움직이므로 Plan B에서는 arm_patrol을 한 번 보냄)
+"""
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
+from launch.conditions import IfCondition, LaunchConfigurationEquals
+from launch.launch_description_sources import AnyLaunchDescriptionSource, PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+
+def share(pkg, *path):
+    return os.path.join(get_package_share_directory(pkg), *path)
+
+
+def generate_launch_description():
+    c = LaunchConfiguration
+    args = [
+        DeclareLaunchArgument('camera', default_value='true', description='깊이 카메라(depth_registration:=true)'),
+        DeclareLaunchArgument('controller', default_value='true', description='controller.launch.py'),
+        DeclareLaunchArgument('rosbridge', default_value='true', description='rosbridge 9090'),
+        DeclareLaunchArgument('alarm', default_value='true', description='부저 노드 field_alarm'),
+        DeclareLaunchArgument('vision', default_value='true', description='탐지·위험 시 정지·팔 자세 서비스'),
+        DeclareLaunchArgument('stop', default_value='true', description='위험 시 정지(risk_stop)'),
+        DeclareLaunchArgument('patrol', default_value='mock', description='mock(가짜 순찰, Plan B) / real(팀원 1) / none'),
+        DeclareLaunchArgument('patrol_launch', default_value='patrol.launch.py',
+                              description='patrol:=real일 때 safe_rover_patrol/launch 안의 파일 이름'),
+        DeclareLaunchArgument('vision_delay', default_value='5.0', description='카메라·controller가 뜬 뒤 비전을 켤 때까지(초)'),
+    ]
+
+    camera = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(share('peripherals', 'launch', 'depth_camera.launch.py')),
+        launch_arguments={'depth_registration': 'true'}.items(),
+        condition=IfCondition(c('camera')))
+    controller = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(share('controller', 'launch', 'controller.launch.py')),
+        condition=IfCondition(c('controller')))
+    rosbridge = IncludeLaunchDescription(
+        AnyLaunchDescriptionSource(share('rosbridge_server', 'launch', 'rosbridge_websocket_launch.xml')),
+        launch_arguments={'send_action_goals_in_new_thread': 'true',
+                          'call_services_in_new_thread': 'true'}.items(),
+        condition=IfCondition(c('rosbridge')))
+    alarm = Node(package='safe_rover_alert', executable='field_alarm', name='safe_rover_field_alarm',
+                 output='screen', condition=IfCondition(c('alarm')))
+    vision = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(share('safe_rover_vision', 'launch', 'vision.launch.py')),
+        launch_arguments={'stop': c('stop')}.items(),
+        condition=IfCondition(c('vision')))
+    mock = Node(package='safe_rover_bringup', executable='mock_patrol', name='mock_patrol', output='screen',
+                condition=LaunchConfigurationEquals('patrol', 'mock'))
+    real = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource([share('safe_rover_patrol'), '/launch/', c('patrol_launch')]),
+        condition=LaunchConfigurationEquals('patrol', 'real'))
+
+    later = TimerAction(period=c('vision_delay'), actions=[vision, mock, real])
+    return LaunchDescription(args + [camera, controller, rosbridge, alarm, later])

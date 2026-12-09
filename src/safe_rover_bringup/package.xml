@@ -3,9 +3,18 @@
 <package format="3">
   <name>safe_rover_bringup</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
+  <description>SAFE ROVER 전체 실행(demo.launch.py), 가짜 순찰 노드</description>
   <maintainer email="bethe0000@gmail.com">ubuntu</maintainer>
   <license>TODO: License declaration</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>launch_xml</exec_depend>
+  <exec_depend>rosbridge_server</exec_depend>
+  <exec_depend>safe_rover_interfaces</exec_depend>
+  <exec_depend>safe_rover_vision</exec_depend>
+  <exec_depend>safe_rover_alert</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>
