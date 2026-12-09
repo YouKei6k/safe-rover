@@ -1,7 +1,7 @@
 import * as ROSLIB from 'roslib';
 
 const DEFAULTS = {
-  bridgeUrl: 'ws://192.168.0.9:9090',
+  bridgeUrl: 'ws://192.168.0.7:9090',
   riskTopic: '/safe_rover/risk',
   statusTopic: '/safe_rover/status',
   alarmTopic: '/safe_rover/alarm_status',
@@ -248,52 +248,98 @@ function onRisk(message, { sample = false } = {}) {
   const receivedAt = stampToDate(message.header?.stamp);
   const previousRisk = state.latestRisk;
   state.latestRisk = message;
+  // level 0이라도 유형이 있으면(NEED_CHECK) 등급은 올리지 않고 기록만 남김 (F-04 규칙, 12/8)
+  const needCheck = Number(message.level) === 0 && Boolean(message.type);
   if (Number(message.level) === 0) {
     $('riskSummary').className = 'risk-summary neutral';
-    $('riskLevelText').textContent = '정상';
-    $('riskDescription').textContent = '현재 위험 메시지가 없습니다';
-    $('riskLevelCode').textContent = 'NORMAL';
-    $('riskReceiveBadge').innerHTML = '<span></span>정상 수신';
-    $('riskType').textContent = '--';
-    $('riskDistance').textContent = '-- m';
+    $('riskLevelText').textContent = needCheck ? '확인 필요' : '정상';
+    $('riskDescription').textContent = needCheck ? (message.description || '보호구 확인 필요') : '현재 위험 메시지가 없습니다';
+    $('riskLevelCode').textContent = needCheck ? 'CHECK' : 'NORMAL';
+    $('riskReceiveBadge').innerHTML = needCheck ? '<span></span>확인 필요 수신' : '<span></span>정상 수신';
+    $('riskType').textContent = needCheck ? message.type : '--';
+    $('riskDistance').textContent = needCheck && Number(message.distance) >= 0 ? `${Number(message.distance).toFixed(2)} m` : '-- m';
     $('riskTime').textContent = displayTime(receivedAt);
     $('riskPoint').textContent = state.latestPatrol?.current_point || '--';
-    return;
+    if (sample) state.latestRisk = previousRisk;
+    if (!needCheck) return;
+  } else {
+    $('riskSummary').className = `risk-summary ${level.className}`;
+    $('riskLevelText').textContent = level.label;
+    $('riskDescription').textContent = message.description || '위험 이벤트를 수신했습니다';
+    $('riskLevelCode').textContent = level.code;
+    $('riskReceiveBadge').innerHTML = `<span></span>${level.label} 감지`;
+    $('riskType').textContent = message.type || '--';
+    $('riskDistance').textContent = Number(message.distance) >= 0 ? `${Number(message.distance).toFixed(2)} m` : '-- m';
+    $('riskTime').textContent = displayTime(receivedAt);
+    $('riskPoint').textContent = state.latestPatrol?.current_point || '--';
+    if (sample) state.latestRisk = previousRisk;
   }
 
-  $('riskSummary').className = `risk-summary ${level.className}`;
-  $('riskLevelText').textContent = level.label;
-  $('riskDescription').textContent = message.description || '위험 이벤트를 수신했습니다';
-  $('riskLevelCode').textContent = level.code;
-  $('riskReceiveBadge').innerHTML = `<span></span>${level.label} 감지`;
-  $('riskType').textContent = message.type || '--';
-  $('riskDistance').textContent = Number(message.distance) >= 0 ? `${Number(message.distance).toFixed(2)} m` : '-- m';
-  $('riskTime').textContent = displayTime(receivedAt);
-  $('riskPoint').textContent = state.latestPatrol?.current_point || '--';
-  if (sample) state.latestRisk = previousRisk;
-
   const event = {
-    id: crypto.randomUUID(), kind: '위험', timestamp: receivedAt.toISOString(), level: level.label,
+    id: crypto.randomUUID(), kind: '위험', timestamp: receivedAt.toISOString(), level: needCheck ? '확인 필요' : level.label,
     type: message.type || '', distance: Number(message.distance),
     point: state.latestPatrol?.current_point || '',
     robotImagePath: message.image_path || '', pcImagePath: '', description: message.description || '',
     source: sample ? '샘플' : 'ROS 2',
+    csvPending: true,   // risks.csv에 아직 쓰지 않음 (폴더 미선택이면 폴더 선택 때 한꺼번에 씀)
   };
   state.events.unshift(event);
   saveEvents();
-  if (!sample) {
-    saveRiskCapture(event, message.header?.stamp)
-      .catch((error) => {
-        console.warn('위험 순간 캡처를 저장하지 못했습니다.', error);
-        updateEvent(event.id, { pcImagePath: '저장 실패' });
-      })
-      .finally(() => {
-        appendRiskCsv(event).catch((error) => {
-          console.error('risks.csv 저장 실패:', error);
-          setConnectionMessage('위험 기록을 risks.csv에 저장하지 못했습니다: ' + error.message);
-        });
-      });
+  if (sample) {
+    writeRiskCsv(event);   // 샘플은 캡처 없이 CSV만 (출처: 샘플)
+    return;
   }
+  saveRiskCapture(event, message.header?.stamp)
+    .catch((error) => {
+      console.warn('위험 순간 캡처를 저장하지 못했습니다.', error);
+      updateEvent(event.id, { pcImagePath: '저장 실패' });
+    })
+    .finally(() => writeRiskCsv(event));
+}
+
+function writeRiskCsv(event) {
+  if (!state.directoryHandle) {
+    renderFolderState();
+    setConnectionMessage('저장 폴더를 선택하지 않아 risks.csv 저장을 미뤘습니다. 저장 폴더 선택을 누르면 밀린 기록을 저장합니다.');
+    return;
+  }
+  updateEvent(event.id, { csvPending: false });   // 중복 쓰기 방지: 쓰기 전에 표시를 내리고, 실패하면 다시 올림
+  appendRiskCsv(event).catch((error) => {
+    updateEvent(event.id, { csvPending: true });
+    console.error('risks.csv 저장 실패:', error);
+    setConnectionMessage('위험 기록을 risks.csv에 저장하지 못했습니다: ' + error.message);
+  });
+}
+
+async function flushPendingCsv() {
+  const pending = state.events.filter((item) => item.csvPending).reverse();   // 오래된 기록부터
+  let written = 0;
+  for (const item of pending) {
+    item.csvPending = false;
+    try {
+      await appendRiskCsv(item);
+      written += 1;
+    } catch (error) {
+      item.csvPending = true;
+      console.error('밀린 기록 risks.csv 저장 실패:', error);
+      setConnectionMessage('밀린 기록을 risks.csv에 저장하지 못했습니다: ' + error.message);
+      break;
+    }
+  }
+  saveEvents();
+  return written;
+}
+
+function renderFolderState() {
+  const folder = $('folderState');
+  if (state.directoryHandle) {
+    folder.textContent = `${state.directoryHandle.name} 선택됨`;
+    folder.className = 'folder-state';
+    return;
+  }
+  const pending = state.events.filter((item) => item.csvPending).length;
+  folder.textContent = pending ? `폴더 미선택 · 저장 대기 ${pending}건` : '폴더 미선택';
+  folder.className = 'folder-state missing';
 }
 
 function onAlarmStatus(message) {
@@ -372,7 +418,9 @@ function connectRos({ automatic = false } = {}) {
     if (state.ros !== ros) return;
     clearReconnectTimer();
     setRosConnected(true);
-    setConnectionMessage('연결 성공. ROS 토픽을 구독하고 있습니다.');
+    setConnectionMessage(state.directoryHandle
+      ? '연결 성공. ROS 토픽을 구독하고 있습니다.'
+      : '연결 성공. 저장 폴더를 선택해야 위험 기록이 risks.csv에 저장됩니다.');
     state.detectionConnectedAt = Date.now();
     setDetectionState('탐지 메시지 대기', 'waiting');
     setCameraState('카메라 토픽 대기');
@@ -615,14 +663,16 @@ function updateEvent(id, changes) {
 }
 
 function addSampleRisk(level) {
-  const point = state.latestPatrol?.current_point || 'P1';
+  const samples = {
+    0: { type: 'NEED_CHECK', distance: -1, description: '보호구 확인 필요 (가려짐·화면 밖)' },
+    1: { type: 'PROXIMITY', distance: 1.25, description: '작업자와 중장비가 주의 거리 안에 있습니다.' },
+    2: { type: 'PROXIMITY', distance: 0.42, description: '작업자와 중장비 거리 0.42m 접근.' },
+  };
   const message = {
     header: { stamp: { sec: Math.floor(Date.now() / 1000), nanosec: 0 } },
     level,
-    type: 'PROXIMITY',
-    distance: level === 2 ? 0.42 : 1.25,
     image_path: '',
-    description: level === 2 ? '작업자와 중장비 거리 0.42m 접근.' : '작업자와 중장비가 주의 거리 안에 있습니다.',
+    ...samples[level],
   };
   onRisk(message, { sample: true });
   $('connectionMessage').textContent = '샘플 기록입니다. 실제 ROS 데이터는 수신하지 않았습니다.';
@@ -630,6 +680,7 @@ function addSampleRisk(level) {
 
 function renderEvents() {
   const rows = $('eventRows');
+  renderFolderState();
   $('recordCount').textContent = `${state.events.length}건`;
   $('exportButton').disabled = state.events.length === 0;
   if (!state.events.length) {
@@ -652,6 +703,15 @@ function shorten(value, maxLength) {
   return value.length > maxLength ? `${value.slice(0, maxLength - 1)}…` : value;
 }
 
+// CSV 시각은 PC 현지 시각(한국 시간)으로: 2026-12-08 15:22:08
+function csvTime(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso || '';
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
 function csvCell(value) {
   return '"' + String(value ?? '').replaceAll('"', '""') + '"';
 }
@@ -667,7 +727,7 @@ function appendRiskCsv(event) {
   ].map(csvCell).join(',');
 
   const row = [
-    event.timestamp,
+    csvTime(event.timestamp),
     event.level,
     event.type,
     Number(event.distance) >= 0 ? Number(event.distance).toFixed(2) : '',
@@ -699,14 +759,14 @@ function appendRiskCsv(event) {
 function exportCsv() {
   const header = ['구분', '발생시각', '위험등급', '유형', '거리(m)', '순찰지점', '로봇캡처경로', 'PC캡처경로', '설명', '출처'];
   const lines = [header, ...state.events.map((event) => [
-    event.kind, event.timestamp, event.level, event.type,
+    event.kind, csvTime(event.timestamp), event.level, event.type,
     Number(event.distance) >= 0 ? Number(event.distance).toFixed(2) : '',
     event.point, event.robotImagePath, event.pcImagePath, event.description, event.source,
   ])].map((row) => row.map((value) => `"${String(value ?? '').replaceAll('"', '""')}"`).join(','));
   const blob = new Blob(['\uFEFF', lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const link = document.createElement('a');
   link.href = URL.createObjectURL(blob);
-  link.download = `safe_rover_events_${new Date().toISOString().slice(0, 10)}.csv`;
+  link.download = `safe_rover_events_${csvTime(new Date().toISOString()).slice(0, 10)}.csv`;
   link.click();
   URL.revokeObjectURL(link.href);
 }
@@ -718,8 +778,11 @@ async function chooseSaveFolder() {
   }
   try {
     state.directoryHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
-    $('folderState').textContent = `${state.directoryHandle.name} 선택됨`;
-    setConnectionMessage('위험 기록은 risks.csv에, 위험 순간 캡처는 JPG로 이 폴더에 저장합니다.');
+    renderFolderState();
+    const written = await flushPendingCsv();
+    setConnectionMessage(written
+      ? `밀린 기록 ${written}건을 risks.csv에 저장했습니다. 앞으로 위험 기록과 캡처를 이 폴더에 저장합니다.`
+      : '위험 기록은 risks.csv에, 위험 순간 캡처는 JPG로 이 폴더에 저장합니다.');
   } catch (error) {
     if (error.name !== 'AbortError') setConnectionMessage(`폴더 선택 실패: ${error.message}`);
   }
@@ -737,6 +800,7 @@ function init() {
   $('exportButton').addEventListener('click', exportCsv);
   $('sampleCautionButton').addEventListener('click', () => addSampleRisk(1));
   $('sampleDangerButton').addEventListener('click', () => addSampleRisk(2));
+  $('sampleCheckButton').addEventListener('click', () => addSampleRisk(0));
   $('fullscreenButton').addEventListener('click', async () => {
     const stage = $('videoStage');
     try {
