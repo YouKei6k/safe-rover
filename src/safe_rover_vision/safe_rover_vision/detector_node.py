@@ -54,7 +54,7 @@ COLORS = {'person': (255, 200, 0), 'helmet': (0, 200, 0), 'vest': (0, 200, 0),
 class DetectorNode(Node):
     def __init__(self):
         super().__init__('safe_rover_detector')
-        self.declare_parameter('model_path', '/home/ubuntu/share/tmp/saferover_models/ppe_v3_320.onnx')
+        self.declare_parameter('model_path', '/home/ubuntu/share/tmp/saferover_models/ppe_v4_320.onnx')
         self.declare_parameter('image_topic', '/depth_cam/rgb/image_raw')
         self.declare_parameter('conf', 0.5)              # 신뢰도 기준 (F-01 초안 0.5)
         self.declare_parameter('class_conf', ['no_helmet:0.3', 'excavator:0.4'])   # 클래스별 기준 (v3에서 no_helmet 신뢰도가 낮음, 12/4)

@@ -15,7 +15,7 @@ from launch_ros.actions import Node
 
 def generate_launch_description():
     args = [
-        DeclareLaunchArgument('model_path', default_value='/home/ubuntu/share/tmp/saferover_models/ppe_v3_320.onnx'),
+        DeclareLaunchArgument('model_path', default_value='/home/ubuntu/share/tmp/saferover_models/ppe_v4_320.onnx'),
         DeclareLaunchArgument('threads', default_value='3', description='onnxruntime 스레드'),
         DeclareLaunchArgument('pose_gate', default_value='true', description='팔이 PATROL 자세일 때만 위험 판단'),
         DeclareLaunchArgument('idle_period', default_value='1.0', description='주행 중 탐지 간격(초), 0이면 매 프레임. 관리자 화면이 1.5초 넘은 상자를 지우므로 1.5 미만'),
