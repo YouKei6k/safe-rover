@@ -12,12 +12,15 @@ F-04: 거리·보호구로 위험 등급 -> /safe_rover/risk, 캡처 사진 저�
       팔이 PATROL 자세(지점에서 감시 중)일 때만 위험을 판단 (이동 중 HOME 자세에서는 판단 안 함, 12/7 회의)
 """
 import os
+import threading
 import time
 from collections import deque
 
 import cv2
 import rclpy
 from cv_bridge import CvBridge
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
@@ -121,8 +124,14 @@ class DetectorNode(Node):
         self.dbg_pub = self.create_publisher(CompressedImage, '/safe_rover/detections/image/compressed', 1) \
             if self.debug else None
         self.create_subscription(Image, g('image_topic'), self.on_image, qos_profile_sensor_data)
-        self.create_subscription(Image, g('depth_topic'), self.on_depth, qos_profile_sensor_data)
-        self.create_subscription(CameraInfo, g('info_topic'), self.on_info, qos_profile_sensor_data)
+        # 깊이·내부값은 YOLO 계산(step)과 다른 스레드에서 받음: 계산이 길어도 깊이 수신이 밀리지 않게 (12/9)
+        self.rx_group = MutuallyExclusiveCallbackGroup()
+        self.n_depth = 0
+        self.depth_lock = threading.Lock()
+        self.create_subscription(Image, g('depth_topic'), self.on_depth, qos_profile_sensor_data,
+                                 callback_group=self.rx_group)
+        self.create_subscription(CameraInfo, g('info_topic'), self.on_info, qos_profile_sensor_data,
+                                 callback_group=self.rx_group)
         if self.pose_gate:
             self.create_subscription(ServosPosition, g('servo_topic'), self.on_servo, 10)
         self.create_timer(0.02, self.step)          # 새 영상이 있을 때만 추론 (가장 최근 1장만)
@@ -180,7 +189,9 @@ class DetectorNode(Node):
         return 'PATROL'
 
     def on_depth(self, msg):
-        self.depth_buf.append((msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, time.time(), msg))
+        with self.depth_lock:
+            self.n_depth += 1
+            self.depth_buf.append((msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9, time.time(), msg))
 
     def on_info(self, msg):
         if self.k is None:
@@ -222,7 +233,8 @@ class DetectorNode(Node):
         # 시각(stamp)이 안 맞으면(컬러·깊이 시계가 다를 때) 도착 시각이 가장 가까운 깊이를 씀
         depth_m, dmsg = None, None
         if self.depth_buf and self.k is not None:
-            buf = list(self.depth_buf)
+            with self.depth_lock:
+                buf = list(self.depth_buf)
             t_img = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
             t_d, _, m = min(buf, key=lambda e: abs(e[0] - t_img))
             if abs(t_d - t_img) <= self.depth_max_age:
@@ -293,21 +305,23 @@ class DetectorNode(Node):
 
         self.n_done += 1
         if time.time() - self.t_stat >= 10.0:
-            self.get_logger().info('처리 {:.1f} FPS{}, 마지막 탐지 {}개, 깊이 {}, 작업자–중장비 {}, 팔 {}'.format(
+            self.get_logger().info('처리 {:.1f} FPS{}, 마지막 탐지 {}개, 깊이 {} (10초간 {}장 수신), 작업자–중장비 {}, 팔 {}'.format(
                 self.n_done / (time.time() - self.t_stat),
                 ' (주행 중 절약: {}장 건너뜀)'.format(self.n_skip) if self.n_skip else '', len(out.detections),
-                self.depth_how,
+                self.depth_how, self.n_depth,
                 '{:.2f} m'.format(self.min_distance) if self.min_distance is not None else '-',
                 {'PATROL': 'PATROL(판단함)', 'OTHER': 'PATROL 아님(판단 안 함)', 'MOVING': '움직이는 중(판단 안 함)',
                  'UNKNOWN': '명령 받은 적 없음 - arm_patrol 필요(판단 안 함)'}[self.last_arm]))
-            self.n_done, self.n_skip, self.t_stat = 0, 0, time.time()
+            self.n_done, self.n_skip, self.n_depth, self.t_stat = 0, 0, 0, time.time()
 
 
 def main():
     rclpy.init()
     node = DetectorNode()
+    ex = MultiThreadedExecutor(num_threads=2)   # 1: 영상·계산, 2: 깊이·내부값 수신
+    ex.add_node(node)
     try:
-        rclpy.spin(node)
+        ex.spin()
     except KeyboardInterrupt:
         pass
     finally:
