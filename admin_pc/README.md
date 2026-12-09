@@ -40,6 +40,16 @@ JetRover에서 제공되는 rosbridge launch가 해당 인자를 지원하면 �
 ROS_DOMAIN_ID=27 ros2 launch rosbridge_server rosbridge_websocket_launch.xml send_action_goals_in_new_thread:=true
 ```
 
+### 메모리를 아끼는 실행 (rosapi 없이)
+
+관리자 화면은 rosapi(토픽 목록 조회 같은 부가 기능)를 쓰지 않으므로 rosbridge만 실행해도 됩니다. 로봇 메모리가 부족할 때 위 명령 대신 사용합니다.
+
+```bash
+ROS_DOMAIN_ID=27 ros2 run rosbridge_server rosbridge_websocket --ros-args -p port:=9090 -p send_action_goals_in_new_thread:=true
+```
+
+실행한 뒤 `ROS_DOMAIN_ID=27 ros2 node list`에 `/rosbridge_websocket`만 있고 `/rosapi`가 없으면 정상입니다. `ROS_DOMAIN_ID=27 ros2 param get /rosbridge_websocket send_action_goals_in_new_thread`의 결과가 `True`가 아니면 이 rosbridge 버전은 해당 설정을 지원하지 않는 것입니다. 그래도 연결과 화면 표시는 동작합니다.
+
 ## 위험 기록 및 파일 저장
 
 - 이벤트 기록은 Chrome 프로필의 로컬 저장소에 보관됩니다.
