@@ -76,7 +76,7 @@ class DetectorNode(Node):
         self.declare_parameter('servo_topic', '/ros_robot_controller/bus_servo/set_position')
         self.declare_parameter('patrol_pose', [500, 600, 250, 317, 500])   # 서보 1~5번 (12/2 확정)
         self.declare_parameter('pose_tolerance', 25)     # 서보 값 허용 오차 (약 6도)
-        self.declare_parameter('idle_period', 2.0)       # 팔이 PATROL이 아닐 때(주행 중) 이 간격(초)으로만 계산, 0이면 매 프레임 (CPU를 Nav2에 양보)
+        self.declare_parameter('idle_period', 1.0)       # 팔이 PATROL이 아닐 때(주행 중) 이 간격(초)으로만 계산(관리자 화면은 1.5초 넘은 상자를 지움), 0이면 매 프레임 (CPU를 Nav2에 양보)
         self.declare_parameter('depth_reliable', True)   # 깊이를 RELIABLE로 받기 (BEST_EFFORT면 큰 깊이 메시지가 계산 중 통째로 버려짐, 12/9)
         self.declare_parameter('depth_max_age', 0.2)     # F-03: 컬러와 깊이 시각 차이가 이보다 크면 깊이를 쓰지 않음(초)
 
