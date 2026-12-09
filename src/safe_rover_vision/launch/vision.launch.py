@@ -1,7 +1,8 @@
-"""SAFE ROVER 비전 쪽 실행: 탐지·위험 판단(detector) + 위험 시 정지(risk_stop).
+"""SAFE ROVER 비전 쪽 실행: 탐지·위험 판단(detector) + 위험 시 정지(risk_stop) + 팔 자세 서비스(arm_pose).
 
 ros2 launch safe_rover_vision vision.launch.py
 ros2 launch safe_rover_vision vision.launch.py stop:=false            # 정지 노드 없이 (탐지만 시험)
+ros2 launch safe_rover_vision vision.launch.py arm:=false             # 팔 자세 서비스 없이
 ros2 launch safe_rover_vision vision.launch.py cmd_vel_topic:=/cmd_vel  # 바퀴 속도 토픽이 다를 때
 전체 실행(bringup)에서는 이 파일을 IncludeLaunchDescription으로 포함하면 된다.
 카메라(depth_camera.launch.py depth_registration:=true)와 controller.launch.py는 따로 켠다.
@@ -22,6 +23,7 @@ def generate_launch_description():
         DeclareLaunchArgument('stop', default_value='true', description='위험 시 정지 노드(risk_stop) 실행'),
         DeclareLaunchArgument('stop_level', default_value='1', description='1: 주의부터 정지, 2: 위험만'),
         DeclareLaunchArgument('cmd_vel_topic', default_value='/controller/cmd_vel'),
+        DeclareLaunchArgument('arm', default_value='true', description='팔 자세 서비스(/safe_rover/set_arm_pose) 실행'),
     ]
     c = LaunchConfiguration
     detector = Node(
@@ -39,4 +41,7 @@ def generate_launch_description():
             'stop_level': c('stop_level'),
             'cmd_vel_topic': c('cmd_vel_topic'),
         }])
-    return LaunchDescription(args + [detector, stop])
+    arm = Node(
+        package='safe_rover_vision', executable='arm_pose', name='safe_rover_arm_pose', output='screen',
+        condition=IfCondition(c('arm')))
+    return LaunchDescription(args + [detector, stop, arm])

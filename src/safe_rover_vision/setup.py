@@ -29,6 +29,7 @@ setup(
         'console_scripts': [
             'detector = safe_rover_vision.detector_node:main',
             'risk_stop = safe_rover_vision.stop_node:main',
+            'arm_pose = safe_rover_vision.arm_node:main',
         ],
     },
 )
