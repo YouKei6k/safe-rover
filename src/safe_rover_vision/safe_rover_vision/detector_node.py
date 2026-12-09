@@ -22,7 +22,7 @@ from cv_bridge import CvBridge
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 
 from safe_rover_interfaces.msg import Detection, DetectionArray, Risk
@@ -77,6 +77,7 @@ class DetectorNode(Node):
         self.declare_parameter('patrol_pose', [500, 600, 250, 317, 500])   # 서보 1~5번 (12/2 확정)
         self.declare_parameter('pose_tolerance', 25)     # 서보 값 허용 오차 (약 6도)
         self.declare_parameter('idle_period', 2.0)       # 팔이 PATROL이 아닐 때(주행 중) 이 간격(초)으로만 계산, 0이면 매 프레임 (CPU를 Nav2에 양보)
+        self.declare_parameter('depth_reliable', True)   # 깊이를 RELIABLE로 받기 (BEST_EFFORT면 큰 깊이 메시지가 계산 중 통째로 버려짐, 12/9)
         self.declare_parameter('depth_max_age', 0.2)     # F-03: 컬러와 깊이 시각 차이가 이보다 크면 깊이를 쓰지 않음(초)
 
         g = lambda n: self.get_parameter(n).value  # noqa: E731
@@ -128,7 +129,10 @@ class DetectorNode(Node):
         self.rx_group = MutuallyExclusiveCallbackGroup()
         self.n_depth = 0
         self.depth_lock = threading.Lock()
-        self.create_subscription(Image, g('depth_topic'), self.on_depth, qos_profile_sensor_data,
+        depth_qos = qos_profile_sensor_data
+        if g('depth_reliable'):
+            depth_qos = QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=2, reliability=ReliabilityPolicy.RELIABLE)
+        self.create_subscription(Image, g('depth_topic'), self.on_depth, depth_qos,
                                  callback_group=self.rx_group)
         self.create_subscription(CameraInfo, g('info_topic'), self.on_info, qos_profile_sensor_data,
                                  callback_group=self.rx_group)
