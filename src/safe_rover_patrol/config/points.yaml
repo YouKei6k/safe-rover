@@ -1,0 +1,15 @@
+# 순찰 지점 (팀원 1이 SLAM 지도에서 정한 좌표로 바꿀 것, 단위 m·도, map 좌표계)
+# 숫자는 꼭 소수점으로(1 → 1.0). 정수로 쓰면 파라미터 형식 오류로 노드가 안 켜짐
+# 확인: rviz(노트북)에서 2D Goal Pose를 찍거나 /amcl_pose 값을 읽어 x, y, 방향(yaw)을 적음
+safe_rover_patrol:
+  ros__parameters:
+    point_names: ['P1', 'P2']
+    point_x: [0.0, 0.0]
+    point_y: [0.0, 0.0]
+    point_yaw_deg: [0.0, 0.0]      # 지점에서 카메라가 바라볼 방향(2호기·작업자 쪽)
+    home_xy_yaw: [0.0, 0.0, 0.0]   # 복귀 지점
+    frame: 'map'
+    watch_sec: 5.0
+    nav_timeout: 60.0
+    use_arm: true
+    return_home: true
