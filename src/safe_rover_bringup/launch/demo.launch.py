@@ -14,7 +14,7 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, TimerAction
 from launch.conditions import IfCondition, LaunchConfigurationEquals
 from launch.launch_description_sources import AnyLaunchDescriptionSource, PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
@@ -64,5 +64,13 @@ def generate_launch_description():
         PythonLaunchDescriptionSource([share('safe_rover_patrol'), '/launch/', c('patrol_launch')]),
         condition=LaunchConfigurationEquals('patrol', 'real'))
 
-    later = TimerAction(period=c('vision_delay'), actions=[vision, mock, real])
+        # 팔 PATROL 자세. -w 2: controller와 detector가 둘 다 받을 준비가 된 뒤 보냄 (detector가 못 받으면 위험 판단을 안 함)
+    arm_patrol = ExecuteProcess(
+        cmd=['ros2', 'topic', 'pub', '--once', '-w', '2',
+             '/ros_robot_controller/bus_servo/set_position', 'ros_robot_controller_msgs/msg/ServosPosition',
+             '{duration: 3.0, position: [{id: 1, position: 500}, {id: 2, position: 600}, {id: 3, position: 250}, '
+             '{id: 4, position: 317}, {id: 5, position: 500}]}'],
+        output='screen', condition=IfCondition(c('vision')))
+
+    later = TimerAction(period=c('vision_delay'), actions=[vision, mock, real, arm_patrol])
     return LaunchDescription(args + [camera, controller, rosbridge, alarm, later])
