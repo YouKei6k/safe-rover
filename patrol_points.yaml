@@ -1,0 +1,11 @@
+# virtual_map_v4 coordinates in meters, robot center: x = right, y = forward.
+# (0, 0) is the near left corner of the 2.9 x 2.85 m room (the real far wall is ~20 cm behind it). The 0.6 x 2.4 m corridor is x 1.6..2.2, y -2.4..0.
+# yaw in degrees: 90 = facing the far wall. Relaunch virtual_nav.launch.py after changing "start".
+start: {x: 1.90, y: -1.75, yaw: 90}  # corridor center line, 2.0 m before a
+wait: 1.0  # [s] stop at each point
+points:  # visited in this order
+  a: [1.90, 0.25]
+  b: [0.40, 0.75]
+  c: [0.40, 2.40]
+  d: [2.47, 2.40]
+  e: [2.47, 0.75]
