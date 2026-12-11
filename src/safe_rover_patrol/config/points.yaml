@@ -9,7 +9,7 @@ safe_rover_patrol:
     point_yaw_deg: [111.0, 33.0, -43.0, -136.0, 146.0]   # 지금 Nav2 설정은 도착 방향을 따지지 않아 실제로는 무시됨
     home_xy_yaw: [1.90, -1.75, 90.0]   # 복귀 지점 = 출발점
     frame: 'map'
-    watch_sec: 5.0
+    watch_sec: 3.0
     nav_timeout: 60.0
     use_arm: false    # 팔은 demo.launch.py가 올린 PATROL 자세 그대로 (이동 중에도 위험 판단)
     return_home: true
