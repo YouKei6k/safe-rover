@@ -29,15 +29,17 @@ def generate_launch_description():
     c = LaunchConfiguration
     args = [
         DeclareLaunchArgument('camera', default_value='true', description='깊이 카메라(depth_registration:=true)'),
+        DeclareLaunchArgument('camera_fps', default_value='15', description='컬러·깊이 fps (기본 30 → 15, CPU 절약 12/11)'),
+        DeclareLaunchArgument('camera_extra', default_value='false', description='점구름·적외선 켜기 (안 씀, 기본 끔)'),
         DeclareLaunchArgument('controller', default_value='true', description='controller.launch.py'),
         DeclareLaunchArgument('rosbridge', default_value='true', description='rosbridge 9090'),
         DeclareLaunchArgument('alarm', default_value='true', description='부저 노드 field_alarm'),
         DeclareLaunchArgument('vision', default_value='true', description='탐지·위험 시 정지·팔 자세 서비스'),
         DeclareLaunchArgument('stop', default_value='true', description='위험 시 정지(risk_stop)'),
-        DeclareLaunchArgument('threads', default_value='3', description='탐지 onnxruntime 스레드'),
-        DeclareLaunchArgument('min_period', default_value='0.0', description='위험 판단 중 탐지 최소 간격(초), 0이면 매 프레임'),
+        DeclareLaunchArgument('threads', default_value='2', description='탐지 onnxruntime 스레드'),
+        DeclareLaunchArgument('min_period', default_value='1.0', description='위험 판단 중 탐지 최소 간격(초), 0이면 매 프레임'),
         DeclareLaunchArgument('idle_period', default_value='1.0', description='팔이 PATROL이 아닐 때 탐지 간격(초)'),
-        DeclareLaunchArgument('ppe_confirm_frames', default_value='5', description='보호구 판정 확정 연속 프레임 수'),
+        DeclareLaunchArgument('ppe_confirm_frames', default_value='2', description='보호구 판정 확정 연속 프레임 수'),
         DeclareLaunchArgument('patrol', default_value='mock', description='mock(가짜 순찰, Plan B) / real(팀원 1) / none'),
         DeclareLaunchArgument('patrol_launch', default_value='patrol.launch.py',
                               description='patrol:=real일 때 safe_rover_patrol/launch 안의 파일 이름'),
@@ -46,7 +48,8 @@ def generate_launch_description():
 
     camera = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(share('peripherals', 'launch', 'depth_camera.launch.py')),
-        launch_arguments={'depth_registration': 'true'}.items(),
+        launch_arguments={'depth_registration': 'true', 'color_fps': c('camera_fps'), 'depth_fps': c('camera_fps'),
+                          'enable_point_cloud': c('camera_extra'), 'enable_ir': c('camera_extra')}.items(),
         condition=IfCondition(c('camera')))
     controller = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(share('controller', 'launch', 'controller.launch.py')),
