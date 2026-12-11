@@ -34,6 +34,10 @@ def generate_launch_description():
         DeclareLaunchArgument('alarm', default_value='true', description='부저 노드 field_alarm'),
         DeclareLaunchArgument('vision', default_value='true', description='탐지·위험 시 정지·팔 자세 서비스'),
         DeclareLaunchArgument('stop', default_value='true', description='위험 시 정지(risk_stop)'),
+        DeclareLaunchArgument('threads', default_value='3', description='탐지 onnxruntime 스레드'),
+        DeclareLaunchArgument('min_period', default_value='0.0', description='위험 판단 중 탐지 최소 간격(초), 0이면 매 프레임'),
+        DeclareLaunchArgument('idle_period', default_value='1.0', description='팔이 PATROL이 아닐 때 탐지 간격(초)'),
+        DeclareLaunchArgument('ppe_confirm_frames', default_value='5', description='보호구 판정 확정 연속 프레임 수'),
         DeclareLaunchArgument('patrol', default_value='mock', description='mock(가짜 순찰, Plan B) / real(팀원 1) / none'),
         DeclareLaunchArgument('patrol_launch', default_value='patrol.launch.py',
                               description='patrol:=real일 때 safe_rover_patrol/launch 안의 파일 이름'),
@@ -56,7 +60,8 @@ def generate_launch_description():
                  output='screen', condition=IfCondition(c('alarm')))
     vision = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(share('safe_rover_vision', 'launch', 'vision.launch.py')),
-        launch_arguments={'stop': c('stop')}.items(),
+        launch_arguments={'stop': c('stop'), 'threads': c('threads'), 'min_period': c('min_period'),
+                          'idle_period': c('idle_period'), 'ppe_confirm_frames': c('ppe_confirm_frames')}.items(),
         condition=IfCondition(c('vision')))
     mock = Node(package='safe_rover_bringup', executable='mock_patrol', name='mock_patrol', output='screen',
                 condition=LaunchConfigurationEquals('patrol', 'mock'))
