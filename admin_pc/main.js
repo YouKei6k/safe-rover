@@ -441,7 +441,7 @@ function connectRos({ automatic = false } = {}) {
     subscribe(DEFAULTS.alarmTopic, 'std_msgs/msg/String', onAlarmStatus);
     subscribe(DEFAULTS.detectionTopic, 'safe_rover_interfaces/msg/DetectionArray', onDetections);
     subscribe(DEFAULTS.imageTopic, 'sensor_msgs/msg/CompressedImage', onCompressedImage,
-      { throttle_rate: 100, queue_length: 1, queue_size: 1 });
+      { throttle_rate: 500, queue_length: 1, queue_size: 1 });
     renderPatrolControls();
   });
   ros.on('error', (error) => {
