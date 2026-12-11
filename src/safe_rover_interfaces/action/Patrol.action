@@ -1,7 +1,7 @@
 # /safe_rover/patrol (F-06)
 # Goal
 string[] points                # patrol point names, empty = all points in config
-int32 laps                     # number of laps, 0 = until canceled
+int32 laps                     # number of laps, 0 = until canceled, -1 = return home only
 ---
 # Result
 bool success

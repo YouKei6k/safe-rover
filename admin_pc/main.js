@@ -179,28 +179,31 @@ function renderPatrolControls() {
   $('startPatrolButton').disabled = !connected || !statusFresh || goalActive || ![PATROL_STATE.IDLE, PATROL_STATE.DONE, PATROL_STATE.ERROR].includes(patrolState);
   $('pausePatrolButton').disabled = !connected || !statusFresh || state.cancelRequested || (patrolState !== PATROL_STATE.PATROLLING && !goalActive);
   $('resumePatrolButton').disabled = !connected || !statusFresh || goalActive || patrolState !== PATROL_STATE.PAUSED;
+  $('homeButton').disabled = !connected || !statusFresh || goalActive || patrolState === PATROL_STATE.PATROLLING;   // 순찰 중이면 일시 정지 후 복귀
   $('controlLock').textContent = !connected ? 'ROS 연결 필요' : statusFresh ? '상태 확인됨' : '로봇 상태 대기';
   $('controlCommandStatus').textContent = !connected ? '제어 명령 대기' : statusFresh ? 'F-06 제어 인터페이스 연결' : '상태 토픽 수신 후 제어 가능';
 }
 
-function startPatrol(resume = false) {
+function startPatrol(resume = false, home = false) {
   // 재개(C 방식, 12/7): 일시 정지 상태에서 같은 액션 목표를 다시 보내면 순찰 노드가 마지막 지점부터 이어감
-  const button = resume ? 'resumePatrolButton' : 'startPatrolButton';
+  // 출발점 복귀: laps -1 이면 순찰 노드가 순찰 없이 복귀 지점으로만 이동
+  const button = home ? 'homeButton' : resume ? 'resumePatrolButton' : 'startPatrolButton';
+  const canceledMessage = home ? '출발점 복귀를 취소했습니다.' : '순찰 액션을 취소했습니다. 재개 버튼으로 이어서 진행할 수 있습니다.';
   if (!state.patrolAction || $(button).disabled) return;
   state.cancelRequested = false;
   let goalId = null;
 
   try {
     goalId = state.patrolAction.sendGoal(
-      { points: [], laps: 0 },
+      { points: [], laps: home ? -1 : 0 },
       (result) => {
         if (state.patrolGoalId === goalId) state.patrolGoalId = null;
         const wasCanceled = state.cancelRequested || Number(state.latestPatrol?.state) === PATROL_STATE.PAUSED;
         state.cancelRequested = false;
         const message = wasCanceled
-          ? '순찰 액션을 취소했습니다. 재개 버튼으로 이어서 진행할 수 있습니다.'
+          ? canceledMessage
           : result.success
-          ? '순찰 액션 완료 (' + (result.completed_laps ?? 0) + '회)'
+          ? (home ? '출발점 복귀 완료' : '순찰 액션 완료 (' + (result.completed_laps ?? 0) + '회)')
           : '순찰 액션 실패: ' + (result.reason || '원인 미상');
         setConnectionMessage(message);
         renderPatrolControls();
@@ -213,13 +216,13 @@ function startPatrol(resume = false) {
         const wasCanceled = state.cancelRequested || Number(state.latestPatrol?.state) === PATROL_STATE.PAUSED;
         state.cancelRequested = false;
         setConnectionMessage(wasCanceled
-          ? '순찰 액션을 취소했습니다. 재개 버튼으로 이어서 진행할 수 있습니다.'
+          ? canceledMessage
           : '순찰 액션 실패: ' + (error || '원인 미상'));
         renderPatrolControls();
       },
     );
     state.patrolGoalId = goalId;
-    setConnectionMessage(resume ? '재개 명령을 보냈습니다. 마지막 지점부터 이어서 순찰합니다.' : '순찰 시작 명령을 보냈습니다. 로봇 상태 토픽을 확인하세요.');
+    setConnectionMessage(home ? '출발점 복귀 명령을 보냈습니다.' : resume ? '재개 명령을 보냈습니다. 마지막 지점부터 이어서 순찰합니다.' : '순찰 시작 명령을 보냈습니다. 로봇 상태 토픽을 확인하세요.');
   } catch (error) {
     state.patrolGoalId = null;
     setConnectionMessage('순찰 시작 명령 실패: ' + error.message);
@@ -795,6 +798,7 @@ function init() {
   $('startPatrolButton').addEventListener('click', () => startPatrol(false));   // 클릭 이벤트가 resume 자리로 들어가지 않게
   $('pausePatrolButton').addEventListener('click', pausePatrol);
   $('resumePatrolButton').addEventListener('click', resumePatrol);
+  $('homeButton').addEventListener('click', () => startPatrol(false, true));
   $('bridgeUrl').addEventListener('change', () => localStorage.setItem('safe-rover-bridge-url', $('bridgeUrl').value.trim()));
   $('chooseFolderButton').addEventListener('click', chooseSaveFolder);
   $('exportButton').addEventListener('click', exportCsv);

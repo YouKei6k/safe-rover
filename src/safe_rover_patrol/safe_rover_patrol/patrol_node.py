@@ -158,9 +158,32 @@ class PatrolNode(Node):
             self.at_point = False
         return Patrol.Result(success=False, reason='CANCELED', completed_laps=self.plan.lap)
 
+    def go_home(self, gh):
+        """관리자 화면 '출발점 복귀' 버튼(laps -1): 순찰 없이 복귀 지점으로만 이동"""
+        self.state, self.error, self.point_name = S.STATE_PATROLLING, '', 'HOME'
+        self.set_arm('HOME')
+        self.feedback(gh)
+        r = self.go(self.home, gh)
+        if r == 'cancel':
+            gh.canceled()
+            self.state = S.STATE_IDLE
+            self.get_logger().info('출발점 복귀 취소')
+            return Patrol.Result(success=False, reason='CANCELED', completed_laps=0)
+        if r == 'fail':
+            self.state, self.error = S.STATE_ERROR, 'NAV_FAILED'
+            gh.abort()
+            self.get_logger().error('출발점 복귀 실패(NAV_FAILED)')
+            return Patrol.Result(success=False, reason='NAV_FAILED', completed_laps=0)
+        self.state = S.STATE_DONE
+        gh.succeed()
+        self.get_logger().info('출발점 복귀 완료')
+        return Patrol.Result(success=True, reason='', completed_laps=0)
+
     # ---------- 순찰 ----------
     def execute(self, gh):
         laps = gh.request.laps
+        if laps < 0:
+            return self.go_home(gh)
         names = select_points(self.all_names, list(gh.request.points))
         if self.state == S.STATE_PAUSED and names == self.plan_names:
             self.get_logger().info('재개: {} 바퀴 {}부터'.format(self.plan.current, self.plan.lap))
