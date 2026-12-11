@@ -20,6 +20,8 @@ def generate_launch_description():
         DeclareLaunchArgument('threads', default_value='3', description='onnxruntime 스레드'),
         DeclareLaunchArgument('pose_gate', default_value='true', description='팔이 PATROL 자세일 때만 위험 판단'),
         DeclareLaunchArgument('idle_period', default_value='1.0', description='주행 중 탐지 간격(초), 0이면 매 프레임. 관리자 화면이 1.5초 넘은 상자를 지우므로 1.5 미만'),
+        DeclareLaunchArgument('min_period', default_value='0.0', description='위험 판단 중(팔 PATROL) 탐지 최소 간격(초), 0이면 매 프레임'),
+        DeclareLaunchArgument('ppe_confirm_frames', default_value='5', description='보호구 판정을 확정할 연속 프레임 수'),
         DeclareLaunchArgument('stop', default_value='true', description='위험 시 정지 노드(risk_stop) 실행'),
         DeclareLaunchArgument('stop_level', default_value='1', description='1: 주의부터 정지, 2: 위험만'),
         DeclareLaunchArgument('cmd_vel_topic', default_value='/controller/cmd_vel'),
@@ -33,6 +35,8 @@ def generate_launch_description():
             'threads': c('threads'),
             'pose_gate': c('pose_gate'),
             'idle_period': c('idle_period'),
+            'min_period': c('min_period'),
+            'ppe_confirm_frames': c('ppe_confirm_frames'),
         }])
     stop = Node(
         package='safe_rover_vision', executable='risk_stop', name='safe_rover_risk_stop', output='screen',

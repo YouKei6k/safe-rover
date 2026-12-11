@@ -76,6 +76,7 @@ class DetectorNode(Node):
         self.declare_parameter('servo_topic', '/ros_robot_controller/bus_servo/set_position')
         self.declare_parameter('patrol_pose', [500, 600, 250, 317, 500])   # 서보 1~5번 (12/2 확정)
         self.declare_parameter('pose_tolerance', 25)     # 서보 값 허용 오차 (약 6도)
+        self.declare_parameter('min_period', 0.0)        # 팔이 PATROL일 때도 탐지 최소 간격(초), 0이면 매 프레임 (CPU 절약, 12/11)
         self.declare_parameter('idle_period', 1.0)       # 팔이 PATROL이 아닐 때(주행 중) 이 간격(초)으로만 계산(관리자 화면은 1.5초 넘은 상자를 지움), 0이면 매 프레임 (CPU를 Nav2에 양보)
         self.declare_parameter('depth_reliable', True)   # 깊이를 RELIABLE로 받기 (BEST_EFFORT면 큰 깊이 메시지가 계산 중 통째로 버려짐, 12/9)
         self.declare_parameter('depth_max_age', 0.5)     # F-03: 컬러와 깊이 시각 차이가 이보다 크면 깊이를 쓰지 않음(초)
@@ -93,6 +94,7 @@ class DetectorNode(Node):
         self.capture_dir = g('capture_dir')
         self.pose_gate = bool(g('pose_gate'))
         self.idle_period = float(g('idle_period'))
+        self.min_period = float(g('min_period'))
         self.last_infer = 0.0
         self.n_skip = 0
         self.patrol_pose = [int(v) for v in g('patrol_pose')]
@@ -212,6 +214,10 @@ class DetectorNode(Node):
         t_rx = self.latest_rx
         # 주행 중(팔이 PATROL 아님)에는 위험 판단을 안 하므로 YOLO도 idle_period마다 한 번만 (관리자 화면 상자는 느리게 갱신)
         if self.idle_period > 0 and self.arm_state() != 'PATROL' and time.time() - self.last_infer < self.idle_period:
+            self.n_skip += 1
+            return
+        # 위험 판단 중(팔 PATROL)에도 min_period보다 자주 계산하지 않음 (CPU를 카메라·Nav2에 양보)
+        if self.min_period > 0 and time.time() - self.last_infer < self.min_period:
             self.n_skip += 1
             return
         self.last_infer = time.time()
