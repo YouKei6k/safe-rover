@@ -262,7 +262,10 @@ class PatrolNode(Node):
         if self.return_home:
             self.point_name = 'HOME'
             self.feedback(gh)
-            if self.go(self.home, gh) == 'cancel':
+            r = self.go(self.home, gh)
+            if r == 'ok':
+                r = self.turn_to(self.home[2], gh)   # 다음 순찰 때 바로 출발하도록 복귀 방향(앞쪽)으로
+            if r == 'cancel':
                 return self.pause(gh)
         self.state = S.STATE_DONE
         gh.succeed()
