@@ -13,7 +13,7 @@ import time
 import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped
-from nav2_msgs.action import NavigateToPose
+from nav2_msgs.action import NavigateToPose, Spin
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
@@ -65,6 +65,8 @@ class PatrolNode(Node):
         self.status_pub = self.create_publisher(PatrolStatus, '/safe_rover/status', 10)
         self.create_timer(0.5, self.publish_status, callback_group=cb)
         self.nav = ActionClient(self, NavigateToPose, 'navigate_to_pose', callback_group=cb)
+        self.spin = ActionClient(self, Spin, 'spin', callback_group=cb)   # Nav2 behavior_server 제자리 회전
+        self.yaw = None                  # Nav2 이동 피드백의 현재 방향(rad, map 기준)
         self.arm = self.create_client(SetArmPose, '/safe_rover/set_arm_pose', callback_group=cb)
         ActionServer(self, Patrol, '/safe_rover/patrol', self.execute, goal_callback=self.on_goal,
                      cancel_callback=lambda _: CancelResponse.ACCEPT, callback_group=cb)
@@ -137,7 +139,7 @@ class PatrolNode(Node):
             return 'fail'
         goal = NavigateToPose.Goal()
         goal.pose = self.pose_msg(*xyyaw)
-        send = self.nav.send_goal_async(goal)
+        send = self.nav.send_goal_async(goal, feedback_callback=self.on_nav_feedback)
         if self.wait(send, 5.0) != 'done' or not send.result().accepted:
             return 'fail'
         nav_gh = send.result()
@@ -158,12 +160,41 @@ class PatrolNode(Node):
             self.at_point = False
         return Patrol.Result(success=False, reason='CANCELED', completed_laps=self.plan.lap)
 
+    def on_nav_feedback(self, msg):
+        q = msg.feedback.current_pose.pose.orientation
+        self.yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+    def turn_to(self, yaw_deg, gh):
+        """도착 뒤 제자리 회전으로 방향 맞추기. Nav2는 도착 방향을 검사하지 않음(yaw_goal_tolerance 6.28).
+        회전을 못 해도 위치는 도착했으니 경고만 하고 'ok'. 취소되면 'cancel'."""
+        if self.yaw is None or not self.spin.wait_for_server(timeout_sec=3.0):
+            self.get_logger().warn('방향 맞추기 생략 (현재 방향 모름 또는 /spin 없음)')
+            return 'ok'
+        d = math.remainder(math.radians(yaw_deg) - self.yaw, 2.0 * math.pi)
+        if abs(d) < 0.25:                      # 약 15도 이내면 돌지 않음
+            return 'ok'
+        goal = Spin.Goal()
+        goal.target_yaw = d
+        goal.time_allowance.sec = 20
+        send = self.spin.send_goal_async(goal)
+        if self.wait(send, 5.0) != 'done' or not send.result().accepted:
+            self.get_logger().warn('방향 맞추기 거절됨 (/spin)')
+            return 'ok'
+        spin_gh = send.result()
+        if self.wait(spin_gh.get_result_async(), 25.0, gh) == 'cancel':
+            spin_gh.cancel_goal_async()
+            return 'cancel'
+        self.get_logger().info('방향 맞추기: {:.0f}도 회전'.format(math.degrees(d)))
+        return 'ok'
+
     def go_home(self, gh):
         """관리자 화면 '출발점 복귀' 버튼(laps -1): 순찰 없이 복귀 지점으로만 이동"""
         self.state, self.error, self.point_name = S.STATE_PATROLLING, '', 'HOME'
         self.set_arm('HOME')
         self.feedback(gh)
         r = self.go(self.home, gh)
+        if r == 'ok':
+            r = self.turn_to(self.home[2], gh)   # 다음 순찰 때 바로 출발하도록 복귀 방향(앞쪽)으로
         if r == 'cancel':
             gh.canceled()
             self.state = S.STATE_IDLE
