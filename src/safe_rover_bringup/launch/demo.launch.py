@@ -36,6 +36,8 @@ def generate_launch_description():
         DeclareLaunchArgument('alarm', default_value='true', description='부저 노드 field_alarm'),
         DeclareLaunchArgument('vision', default_value='true', description='탐지·위험 시 정지·팔 자세 서비스'),
         DeclareLaunchArgument('stop', default_value='true', description='위험 시 정지(risk_stop)'),
+        DeclareLaunchArgument('model_path', default_value='/home/ubuntu/share/tmp/saferover_models/ppe_v4_320_int8.onnx',
+                              description='탐지 모델. INT8(12/14, 로봇 131 ms) / 원래 FP32는 ppe_v4_320.onnx(272 ms)'),
         DeclareLaunchArgument('threads', default_value='2', description='탐지 onnxruntime 스레드'),
         DeclareLaunchArgument('min_period', default_value='1.0', description='위험 판단 중 탐지 최소 간격(초), 0이면 매 프레임'),
         DeclareLaunchArgument('idle_period', default_value='1.0', description='팔이 PATROL이 아닐 때 탐지 간격(초)'),
@@ -63,7 +65,7 @@ def generate_launch_description():
                  output='screen', condition=IfCondition(c('alarm')))
     vision = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(share('safe_rover_vision', 'launch', 'vision.launch.py')),
-        launch_arguments={'stop': c('stop'), 'threads': c('threads'), 'min_period': c('min_period'),
+        launch_arguments={'stop': c('stop'), 'model_path': c('model_path'), 'threads': c('threads'), 'min_period': c('min_period'),
                           'idle_period': c('idle_period'), 'ppe_confirm_frames': c('ppe_confirm_frames')}.items(),
         condition=IfCondition(c('vision')))
     mock = Node(package='safe_rover_bringup', executable='mock_patrol', name='mock_patrol', output='screen',
