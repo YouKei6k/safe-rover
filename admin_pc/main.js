@@ -195,7 +195,7 @@ function startPatrol(resume = false, home = false) {
 
   try {
     goalId = state.patrolAction.sendGoal(
-      { points: [], laps: home ? -1 : 0 },
+      { points: [], laps: home ? -1 : 1 },   // 1: 한 바퀴 돈 뒤 출발점 복귀 → 완료(DONE), -1: 복귀만 (12/14)
       (result) => {
         if (state.patrolGoalId === goalId) state.patrolGoalId = null;
         const wasCanceled = state.cancelRequested || Number(state.latestPatrol?.state) === PATROL_STATE.PAUSED;
