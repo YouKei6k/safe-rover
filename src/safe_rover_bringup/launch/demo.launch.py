@@ -4,7 +4,7 @@ ros2 launch safe_rover_bringup demo.launch.py                    # 순찰 = 가�
 ros2 launch safe_rover_bringup demo.launch.py patrol:=real       # 순찰 = 팀원 1 순찰 launch
 ros2 launch safe_rover_bringup demo.launch.py camera:=false      # 이미 켜진 것은 false로 빼기
 
-켜지는 것: 카메라(깊이 정렬) · controller(바퀴·팔·부저) · rosbridge(액션·서비스 별도 스레드)
+켜지는 것: 카메라(깊이 정렬) · controller(바퀴·팔·부저) · rosbridge(액션·서비스 별도 스레드) · web_video_server(관리자 영상 8080)
          · 부저 노드 · 비전(탐지 v4 + 위험 시 정지 + 팔 자세 서비스) · 순찰 노드
 먼저 할 것(로봇 본체, 매번): sudo systemctl stop start_app_node.service
 켠 뒤: 관리자 화면 ws://192.168.0.7:9090 연결 → 순찰 시작. 팔은 순찰 노드가 지점에서 PATROL로 올림
@@ -33,6 +33,7 @@ def generate_launch_description():
         DeclareLaunchArgument('camera_extra', default_value='false', description='점구름·적외선 켜기 (안 씀, 기본 끔)'),
         DeclareLaunchArgument('controller', default_value='true', description='controller.launch.py'),
         DeclareLaunchArgument('rosbridge', default_value='true', description='rosbridge 9090'),
+        DeclareLaunchArgument('video', default_value='true', description='web_video_server 8080 (관리자 화면 영상, 12/15)'),
         DeclareLaunchArgument('alarm', default_value='true', description='부저 노드 field_alarm'),
         DeclareLaunchArgument('vision', default_value='true', description='탐지·위험 시 정지·팔 자세 서비스'),
         DeclareLaunchArgument('stop', default_value='true', description='위험 시 정지(risk_stop)'),
@@ -61,6 +62,9 @@ def generate_launch_description():
         launch_arguments={'send_action_goals_in_new_thread': 'true',
                           'call_services_in_new_thread': 'true'}.items(),
         condition=IfCondition(c('rosbridge')))
+    # 관리자 화면 영상: rosbridge(Python, base64) 대신 C++ 서버가 MJPEG로 바로 보냄 → 순찰 상태·버튼이 영상에 밀리지 않음
+    video = Node(package='web_video_server', executable='web_video_server', name='web_video_server', output='screen',
+                 parameters=[{'port': 8080}], condition=IfCondition(c('video')))
     alarm = Node(package='safe_rover_alert', executable='field_alarm', name='safe_rover_field_alarm',
                  output='screen', condition=IfCondition(c('alarm')))
     vision = IncludeLaunchDescription(
@@ -83,4 +87,4 @@ def generate_launch_description():
         output='screen', condition=IfCondition(c('vision')))
 
     later = TimerAction(period=c('vision_delay'), actions=[vision, mock, real, arm_patrol])
-    return LaunchDescription(args + [camera, controller, rosbridge, alarm, later])
+    return LaunchDescription(args + [camera, controller, rosbridge, video, alarm, later])

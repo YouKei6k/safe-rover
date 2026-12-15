@@ -12,6 +12,7 @@
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>launch_xml</exec_depend>
   <exec_depend>rosbridge_server</exec_depend>
+  <exec_depend>web_video_server</exec_depend>
   <exec_depend>safe_rover_interfaces</exec_depend>
   <exec_depend>safe_rover_vision</exec_depend>
   <exec_depend>safe_rover_alert</exec_depend>

@@ -7,6 +7,10 @@ const DEFAULTS = {
   alarmTopic: '/safe_rover/alarm_status',
   detectionTopic: '/safe_rover/detections',
   imageTopic: '/depth_cam/rgb/image_raw/compressed',
+  // 12/15: 화면 영상은 web_video_server(로봇 8080 포트, C++)로 받고, rosbridge 영상은 위험 캡처용으로만 2초에 1장
+  videoPort: 8080,
+  videoQuery: 'topic=/depth_cam/rgb/image_raw&type=mjpeg&quality=50&width=320&height=180',
+  captureThrottleMs: 2000,
   patrolAction: '/safe_rover/patrol',
 };
 const PATROL_STATE = { IDLE: 0, PATROLLING: 1, PAUSED: 2, DONE: 3, ERROR: 4 };
@@ -29,6 +33,7 @@ const state = {
   lastDetectionAt: 0,
   detectionConnectedAt: 0,
   lastFrameAt: 0,
+  videoStream: false,   // true: web_video_server 스트림을 화면에 표시 중 / false: rosbridge 영상으로 표시(예전 방식)
   lastPatrolAt: 0,
   lastAlarmAt: 0,
   alarmStatus: null,
@@ -129,6 +134,8 @@ function resetLiveData() {
   state.lastFrameAt = 0;
   state.lastDetectionAt = 0;
   state.detectionConnectedAt = 0;
+  state.videoStream = false;
+  $('liveImage').onerror = null;
   $('liveImage').removeAttribute('src');
   $('liveImage').hidden = true;
   $('videoPlaceholder').hidden = false;
@@ -441,7 +448,8 @@ function connectRos({ automatic = false } = {}) {
     subscribe(DEFAULTS.alarmTopic, 'std_msgs/msg/String', onAlarmStatus);
     subscribe(DEFAULTS.detectionTopic, 'safe_rover_interfaces/msg/DetectionArray', onDetections);
     subscribe(DEFAULTS.imageTopic, 'sensor_msgs/msg/CompressedImage', onCompressedImage,
-      { throttle_rate: 500, queue_length: 1, queue_size: 1 });
+      { throttle_rate: DEFAULTS.captureThrottleMs, queue_length: 1, queue_size: 1 });
+    startVideoStream(url);
     renderPatrolControls();
   });
   ros.on('error', (error) => {
@@ -550,7 +558,7 @@ function renderDetectionOverlay() {
   context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
   context.clearRect(0, 0, width, height);
 
-  if (!state.lastDetectionAt || Date.now() - state.lastDetectionAt > 1500 || !state.lastFrameAt || Date.now() - state.lastFrameAt > 3000) return;
+  if (!state.lastDetectionAt || Date.now() - state.lastDetectionAt > 1500 || !state.lastFrameAt || Date.now() - state.lastFrameAt > 6000) return;
 
   const scale = Math.min(width / 640, height / 360);
   const offsetX = (width - 640 * scale) / 2;
@@ -591,16 +599,41 @@ function renderDetectionOverlay() {
     context.fillText(label, x + 4, labelY + 2);
   });
 }
+// web_video_server 스트림 주소: rosbridge 주소(ws://IP:9090)의 IP에 8080 포트
+function videoStreamUrl(bridgeUrl) {
+  const host = new URL(bridgeUrl.replace(/^ws/, 'http')).hostname;
+  return `http://${host}:${DEFAULTS.videoPort}/stream?${DEFAULTS.videoQuery}`;
+}
+
+function startVideoStream(bridgeUrl) {
+  const image = $('liveImage');
+  state.videoStream = true;
+  image.onerror = () => {
+    // web_video_server가 없거나 끊기면 예전처럼 rosbridge 영상(2초에 1장)으로 표시
+    state.videoStream = false;
+    $('imageRate').textContent = '스트림 없음 → ROS 영상';
+  };
+  image.onload = () => {
+    $('imageDimensions').textContent = `해상도 ${image.naturalWidth}×${image.naturalHeight}`;
+  };
+  image.src = videoStreamUrl(bridgeUrl);
+  image.hidden = false;
+  $('videoPlaceholder').hidden = true;
+  $('imageRate').textContent = '영상 스트림';
+}
+
 function onCompressedImage(message) {
   const format = String(message.format || '').toLowerCase();
   const mime = format.includes('png') ? 'image/png' : 'image/jpeg';
   const src = `data:${mime};base64,${message.data}`;
-  $('liveImage').src = src;
+  if (!state.videoStream) {
+    $('liveImage').src = src;
+  }
   $('liveImage').hidden = false;
   $('videoPlaceholder').hidden = true;
   setCameraState('영상 수신 중', true);
   const now = Date.now();
-  if (state.lastFrameAt) {
+  if (state.lastFrameAt && !state.videoStream) {
     const fps = 1000 / (now - state.lastFrameAt);
     $('imageRate').textContent = `FPS ${fps.toFixed(1)}`;
   }
@@ -612,6 +645,7 @@ function onCompressedImage(message) {
   renderDetectionOverlay();
   renderPpeStatus();
   if (state.latestFrames.length > 15) state.latestFrames.shift();
+  if (state.videoStream) return;
   $('imageDimensions').textContent = '해상도 수신 중';
   $('liveImage').onload = () => {
     $('imageDimensions').textContent = `해상도 ${$('liveImage').naturalWidth}×${$('liveImage').naturalHeight}`;
@@ -619,7 +653,7 @@ function onCompressedImage(message) {
 }
 
 function selectFrame(riskStamp) {
-  const recentFrames = state.latestFrames.filter((frame) => Date.now() - frame.receivedAt <= 2000);
+  const recentFrames = state.latestFrames.filter((frame) => Date.now() - frame.receivedAt <= 4000);   // 캡처용 영상 2초 간격
   if (!recentFrames.length) return null;
   const target = riskStamp ? Number(riskStamp.sec) + Number(riskStamp.nanosec || 0) / 1e9 : 0;
   if (!target) return recentFrames[recentFrames.length - 1];
@@ -838,7 +872,7 @@ function init() {
       $('controlStatusText').textContent = '현재 상태: 상태 지연';
       renderPatrolControls();
     }
-    if (state.lastFrameAt && now - state.lastFrameAt > 3000) {
+    if (state.lastFrameAt && now - state.lastFrameAt > 6000) {   // 캡처용 ROS 영상이 2초 간격이라 6초
       state.lastFrameAt = 0;
       state.latestFrames = [];
       $('liveImage').hidden = true;
