@@ -22,6 +22,7 @@ const state = {
   topics: [],
   patrolAction: null,
   patrolGoalId: null,
+  goalSentAt: 0,        // 마지막으로 목표를 보낸 시각 (12/15)
   cancelRequested: false,
   disconnecting: false,
   autoReconnectEnabled: false,
@@ -169,6 +170,12 @@ function riskLevel(level) {
 function onPatrolStatus(message) {
   state.latestPatrol = message;
   state.lastPatrolAt = Date.now();
+  // 12/15: 위험 정지(risk_stop)처럼 다른 노드가 목표를 취소하면 rosbridge가 이 화면에 결과를 안 줄 수 있음
+  // → 순찰 노드가 PAUSED/DONE/ERROR인데 보낸 지 3초가 지난 목표가 남아 있으면 끝난 것으로 보고 재개 버튼을 풂
+  if (state.patrolGoalId && Number(message.state) !== PATROL_STATE.PATROLLING && Date.now() - state.goalSentAt > 3000) {
+    state.patrolGoalId = null;
+    state.cancelRequested = false;
+  }
   const names = ['대기', '순찰 중', '일시 정지', '완료', '오류'];
   const name = names[Number(message.state)] || `알 수 없음 (${message.state})`;
   $('patrolState').innerHTML = `<i class="state-dot ${Number(message.state) === 1 ? 'active' : Number(message.state) === 4 ? 'danger-dot' : 'idle'}"></i>${name}`;
@@ -229,6 +236,7 @@ function startPatrol(resume = false, home = false) {
       },
     );
     state.patrolGoalId = goalId;
+    state.goalSentAt = Date.now();
     setConnectionMessage(home ? '출발점 복귀 명령을 보냈습니다.' : resume ? '재개 명령을 보냈습니다. 마지막 지점부터 이어서 순찰합니다.' : '순찰 시작 명령을 보냈습니다. 로봇 상태 토픽을 확인하세요.');
   } catch (error) {
     state.patrolGoalId = null;
