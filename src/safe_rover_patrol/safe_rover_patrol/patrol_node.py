@@ -187,6 +187,9 @@ class PatrolNode(Node):
             spin_gh.cancel_goal_async()
             return 'cancel'
         self.get_logger().info('방향 맞추기: {:.0f}도 회전'.format(math.degrees(d)))
+        # 12/15: 현재 방향은 Nav2 이동 피드백으로만 갱신됨 → 회전 뒤에도 옛 값이 남아,
+        # 이미 출발점에 있을 때 '출발점 복귀'를 누르면 또 돌던 문제(120도). 회전한 방향으로 갱신
+        self.yaw = math.radians(yaw_deg)
         return 'ok'
 
     def go_home(self, gh):
