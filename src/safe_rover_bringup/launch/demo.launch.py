@@ -72,6 +72,8 @@ def generate_launch_description():
         launch_arguments={'stop': c('stop'), 'model_path': c('model_path'), 'threads': c('threads'), 'min_period': c('min_period'),
                           'idle_period': c('idle_period'), 'ppe_confirm_frames': c('ppe_confirm_frames')}.items(),
         condition=IfCondition(c('vision')))
+    # 관리자 화면 순찰 버튼 → /safe_rover/patrol_cmd(글자) → 이 노드가 로봇 안에서 순찰 액션을 보냄 (rosbridge 액션 오류 회피, 12/15)
+    patrol_cmd = Node(package='safe_rover_bringup', executable='patrol_cmd', name='safe_rover_patrol_cmd', output='screen')
     mock = Node(package='safe_rover_bringup', executable='mock_patrol', name='mock_patrol', output='screen',
                 condition=LaunchConfigurationEquals('patrol', 'mock'))
     real = IncludeLaunchDescription(
@@ -87,4 +89,4 @@ def generate_launch_description():
         output='screen', condition=IfCondition(c('vision')))
 
     later = TimerAction(period=c('vision_delay'), actions=[vision, mock, real, arm_patrol])
-    return LaunchDescription(args + [camera, controller, rosbridge, video, alarm, later])
+    return LaunchDescription(args + [camera, controller, rosbridge, video, alarm, patrol_cmd, later])

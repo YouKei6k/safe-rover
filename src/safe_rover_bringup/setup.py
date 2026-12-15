@@ -18,7 +18,7 @@ setup(
     zip_safe=True,
     maintainer='ubuntu',
     maintainer_email='bethe0000@gmail.com',
-    description='SAFE ROVER 전체 실행(demo.launch.py), 가짜 순찰 노드',
+    description='SAFE ROVER 전체 실행(demo.launch.py), 가짜 순찰 노드, 관리자 순찰 명령 중계(patrol_cmd)',
     license='TODO: License declaration',
     extras_require={
         'test': [
@@ -28,6 +28,7 @@ setup(
     entry_points={
         'console_scripts': [
             'mock_patrol = safe_rover_bringup.mock_patrol:main',
+            'patrol_cmd = safe_rover_bringup.patrol_cmd:main',
         ],
     },
 )

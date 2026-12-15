@@ -12,6 +12,9 @@ const DEFAULTS = {
   videoQuery: 'topic=/depth_cam/rgb/image_raw&type=mjpeg&quality=50&width=320&height=180',
   captureThrottleMs: 2000,
   patrolAction: '/safe_rover/patrol',
+  // 12/15: 순찰 버튼은 액션 대신 글자 명령 토픽으로 (로봇의 patrol_cmd 노드가 액션을 대신 보냄, rosbridge 액션 오류 회피)
+  patrolCmdTopic: '/safe_rover/patrol_cmd',
+  patrolCmdResultTopic: '/safe_rover/patrol_cmd_result',
 };
 const PATROL_STATE = { IDLE: 0, PATROLLING: 1, PAUSED: 2, DONE: 3, ERROR: 4 };
 const STORAGE_KEY = 'safe-rover-admin-events-v1';
@@ -199,48 +202,31 @@ function renderPatrolControls() {
 }
 
 function startPatrol(resume = false, home = false) {
-  // 재개(C 방식, 12/7): 일시 정지 상태에서 같은 액션 목표를 다시 보내면 순찰 노드가 마지막 지점부터 이어감
-  // 출발점 복귀: laps -1 이면 순찰 노드가 순찰 없이 복귀 지점으로만 이동
+  // 재개(C 방식, 12/7): 일시 정지 상태에서 같은 목표를 다시 보내면 순찰 노드가 마지막 지점부터 이어감
+  // 출발점 복귀: 순찰 없이 복귀 지점으로만 이동
+  // 12/15: 액션을 직접 보내지 않고 /safe_rover/patrol_cmd 로 start / resume / home 글자만 보냄
   const button = home ? 'homeButton' : resume ? 'resumePatrolButton' : 'startPatrolButton';
-  const canceledMessage = home ? '출발점 복귀를 취소했습니다.' : '순찰 액션을 취소했습니다. 재개 버튼으로 이어서 진행할 수 있습니다.';
   if (!state.patrolAction || $(button).disabled) return;
   state.cancelRequested = false;
-  let goalId = null;
-
   try {
-    goalId = state.patrolAction.sendGoal(
-      { points: [], laps: home ? -1 : 1 },   // 1: 한 바퀴 돈 뒤 출발점 복귀 → 완료(DONE), -1: 복귀만 (12/14)
-      (result) => {
-        if (state.patrolGoalId === goalId) state.patrolGoalId = null;
-        const wasCanceled = state.cancelRequested || Number(state.latestPatrol?.state) === PATROL_STATE.PAUSED;
-        state.cancelRequested = false;
-        const message = wasCanceled
-          ? canceledMessage
-          : result.success
-          ? (home ? '출발점 복귀 완료' : '순찰 액션 완료 (' + (result.completed_laps ?? 0) + '회)')
-          : '순찰 액션 실패: ' + (result.reason || '원인 미상');
-        setConnectionMessage(message);
-        renderPatrolControls();
-      },
-      (feedback) => {
-        if (feedback.current_point) $('currentPoint').textContent = feedback.current_point;
-      },
-      (error) => {
-        if (state.patrolGoalId === goalId) state.patrolGoalId = null;
-        const wasCanceled = state.cancelRequested || Number(state.latestPatrol?.state) === PATROL_STATE.PAUSED;
-        state.cancelRequested = false;
-        setConnectionMessage(wasCanceled
-          ? canceledMessage
-          : '순찰 액션 실패: ' + (error || '원인 미상'));
-        renderPatrolControls();
-      },
-    );
-    state.patrolGoalId = goalId;
+    state.patrolAction.publish({ data: home ? 'home' : resume ? 'resume' : 'start' });
+    state.patrolGoalId = `cmd-${Date.now()}`;   // 결과(patrol_cmd_result)나 순찰 상태로 정리됨
     state.goalSentAt = Date.now();
     setConnectionMessage(home ? '출발점 복귀 명령을 보냈습니다.' : resume ? '재개 명령을 보냈습니다. 마지막 지점부터 이어서 순찰합니다.' : '순찰 시작 명령을 보냈습니다. 로봇 상태 토픽을 확인하세요.');
   } catch (error) {
     state.patrolGoalId = null;
-    setConnectionMessage('순찰 시작 명령 실패: ' + error.message);
+    setConnectionMessage('순찰 명령 실패: ' + error.message);
+  }
+  renderPatrolControls();
+}
+
+// 로봇 patrol_cmd 노드가 보내는 처리 결과 한 줄
+function onPatrolCmdResult(message) {
+  const text = String(message.data || '');
+  setConnectionMessage(text);
+  if (/(완료|멈춤|실패|거절|없음)/.test(text)) {
+    state.patrolGoalId = null;
+    state.cancelRequested = false;
   }
   renderPatrolControls();
 }
@@ -248,13 +234,12 @@ function startPatrol(resume = false, home = false) {
 function pausePatrol() {
   if (!state.patrolAction || $('pausePatrolButton').disabled) return;
   try {
-    if (state.patrolGoalId) state.patrolAction.cancelGoal(state.patrolGoalId);
-    else state.patrolAction.cancelAllGoals();
+    state.patrolAction.publish({ data: 'pause' });   // 로봇 patrol_cmd 노드가 순찰 목표를 모두 취소
     state.cancelRequested = true;
-    setConnectionMessage('순찰 액션 취소 명령을 보냈습니다. 상태 토픽에서 일시 정지를 확인하세요.');
+    setConnectionMessage('일시 정지 명령을 보냈습니다. 상태 토픽에서 일시 정지를 확인하세요.');
     renderPatrolControls();
   } catch (error) {
-    setConnectionMessage('순찰 취소 명령 실패: ' + error.message);
+    setConnectionMessage('일시 정지 명령 실패: ' + error.message);
   }
 }
 function resumePatrol() {
@@ -446,11 +431,12 @@ function connectRos({ automatic = false } = {}) {
     $('alarmStateBadge').textContent = '대기';
     $('alarmStateBadge').className = 'device-state';
     state.lastAlarmAt = 0;
-    state.patrolAction = new ROSLIB.Action({
+    state.patrolAction = new ROSLIB.Topic({
       ros,
-      name: DEFAULTS.patrolAction,
-      actionType: 'safe_rover_interfaces/action/Patrol',
+      name: DEFAULTS.patrolCmdTopic,
+      messageType: 'std_msgs/msg/String',
     });
+    subscribe(DEFAULTS.patrolCmdResultTopic, 'std_msgs/msg/String', onPatrolCmdResult);
     subscribe(DEFAULTS.riskTopic, 'safe_rover_interfaces/msg/Risk', onRisk);
     subscribe(DEFAULTS.statusTopic, 'safe_rover_interfaces/msg/PatrolStatus', onPatrolStatus);
     subscribe(DEFAULTS.alarmTopic, 'std_msgs/msg/String', onAlarmStatus);
