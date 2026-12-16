@@ -142,7 +142,17 @@ class PatrolNode(Node):
         goal = NavigateToPose.Goal()
         goal.pose = self.pose_msg(*xyyaw)
         send = self.nav.send_goal_async(goal, feedback_callback=self.on_nav_feedback)
-        if self.wait(send, 5.0) != 'done' or not send.result().accepted:
+        # 12/16: Nav2가 바쁘면 목표 수락 응답이 5초를 넘김 → 실패로 처리한 뒤 늦게 수락돼 로봇이 따로 움직이던 문제
+        # → 15초까지 기다리고, 그래도 늦게 수락되면 그 목표는 바로 취소
+        r = self.wait(send, 15.0, gh)
+        if r != 'done':
+            send.add_done_callback(self._cancel_late_goal)
+            if r == 'cancel':
+                return 'cancel'
+            self.get_logger().warn('Nav2 목표 수락 응답 없음(15초)')
+            return 'fail'
+        if not send.result().accepted:
+            self.get_logger().warn('Nav2가 목표를 거절함')
             return 'fail'
         nav_gh = send.result()
         res = nav_gh.get_result_async()
@@ -150,7 +160,16 @@ class PatrolNode(Node):
         if r != 'done':
             nav_gh.cancel_goal_async()          # 위험 정지·일시 정지·시간 초과 → Nav2 목표 취소(로봇 멈춤)
             return 'cancel' if r == 'cancel' else 'fail'
-        return 'ok' if res.result().status == GoalStatus.STATUS_SUCCEEDED else 'fail'
+        status = res.result().status
+        if status != GoalStatus.STATUS_SUCCEEDED:
+            self.get_logger().warn('Nav2 이동 결과: {} (4 성공, 5 취소, 6 중단=경로·장애물 문제)'.format(status))
+            return 'fail'
+        return 'ok'
+
+    def _cancel_late_goal(self, future):
+        h = future.result()
+        if h is not None and h.accepted:
+            h.cancel_goal_async()
 
     def pause(self, gh):
         gh.canceled()
