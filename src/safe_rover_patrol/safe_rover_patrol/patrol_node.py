@@ -39,6 +39,7 @@ class PatrolNode(Node):
         self.declare_parameter('frame', 'map')
         self.declare_parameter('watch_sec', 5.0)                 # 지점에서 감시하는 시간
         self.declare_parameter('nav_timeout', 60.0)              # 한 지점까지 이 시간 안에 못 가면 NAV_FAILED
+        self.declare_parameter('nav_retries', 1)                 # 이동 실패 시 같은 지점 재시도 횟수(12/15, d→e 간헐 실패)
         self.declare_parameter('use_arm', True)
         self.declare_parameter('return_home', True)              # laps를 다 돌면 복귀 지점으로
         g = lambda n: self.get_parameter(n).value  # noqa: E731
@@ -53,6 +54,7 @@ class PatrolNode(Node):
         self.frame = g('frame')
         self.watch_sec = float(g('watch_sec'))
         self.nav_timeout = float(g('nav_timeout'))
+        self.nav_retries = int(self.get_parameter('nav_retries').value)
         self.use_arm = bool(g('use_arm'))
         self.return_home = bool(g('return_home'))
 
@@ -185,6 +187,9 @@ class PatrolNode(Node):
             spin_gh.cancel_goal_async()
             return 'cancel'
         self.get_logger().info('방향 맞추기: {:.0f}도 회전'.format(math.degrees(d)))
+        # 12/15: 현재 방향은 Nav2 이동 피드백으로만 갱신됨 → 회전 뒤에도 옛 값이 남아,
+        # 이미 출발점에 있을 때 '출발점 복귀'를 누르면 또 돌던 문제(120도). 회전한 방향으로 갱신
+        self.yaw = math.radians(yaw_deg)
         return 'ok'
 
     def go_home(self, gh):
@@ -211,6 +216,21 @@ class PatrolNode(Node):
         return Patrol.Result(success=True, reason='', completed_laps=0)
 
     # ---------- 순찰 ----------
+    def go_retry(self, xyyaw, gh):
+        """go()가 실패하면 1초 쉬고 nav_retries번까지 다시 보냄. 'ok' / 'cancel' / 'fail'"""
+        r = self.go(xyyaw, gh)
+        for i in range(self.nav_retries):
+            if r != 'fail':
+                break
+            self.get_logger().warn('{} 이동 실패 → 1초 뒤 다시 시도 ({}/{})'.format(self.point_name, i + 1, self.nav_retries))
+            t0 = time.time()
+            while time.time() - t0 < 1.0:
+                if gh.is_cancel_requested:
+                    return 'cancel'
+                time.sleep(0.1)
+            r = self.go(xyyaw, gh)
+        return r
+
     def execute(self, gh):
         laps = gh.request.laps
         if laps < 0:
@@ -232,7 +252,7 @@ class PatrolNode(Node):
             self.point_name = self.plan.current
             self.feedback(gh)
             self.set_arm('HOME')
-            r = self.go(self.points[self.point_name], gh)
+            r = self.go_retry(self.points[self.point_name], gh)
             if r == 'cancel':
                 return self.pause(gh)
             if r == 'fail':
@@ -262,7 +282,7 @@ class PatrolNode(Node):
         if self.return_home:
             self.point_name = 'HOME'
             self.feedback(gh)
-            r = self.go(self.home, gh)
+            r = self.go_retry(self.home, gh)
             if r == 'ok':
                 r = self.turn_to(self.home[2], gh)   # 다음 순찰 때 바로 출발하도록 복귀 방향(앞쪽)으로
             if r == 'cancel':

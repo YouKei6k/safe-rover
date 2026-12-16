@@ -7,7 +7,14 @@ const DEFAULTS = {
   alarmTopic: '/safe_rover/alarm_status',
   detectionTopic: '/safe_rover/detections',
   imageTopic: '/depth_cam/rgb/image_raw/compressed',
+  // 12/15: 화면 영상은 web_video_server(로봇 8080 포트, C++)로 받고, rosbridge 영상은 위험 캡처용으로만 2초에 1장
+  videoPort: 8080,
+  videoQuery: 'topic=/depth_cam/rgb/image_raw&type=mjpeg&quality=50&width=320&height=180',
+  captureThrottleMs: 2000,
   patrolAction: '/safe_rover/patrol',
+  // 12/15: 순찰 버튼은 액션 대신 글자 명령 토픽으로 (로봇의 patrol_cmd 노드가 액션을 대신 보냄, rosbridge 액션 오류 회피)
+  patrolCmdTopic: '/safe_rover/patrol_cmd',
+  patrolCmdResultTopic: '/safe_rover/patrol_cmd_result',
 };
 const PATROL_STATE = { IDLE: 0, PATROLLING: 1, PAUSED: 2, DONE: 3, ERROR: 4 };
 const STORAGE_KEY = 'safe-rover-admin-events-v1';
@@ -18,6 +25,7 @@ const state = {
   topics: [],
   patrolAction: null,
   patrolGoalId: null,
+  goalSentAt: 0,        // 마지막으로 목표를 보낸 시각 (12/15)
   cancelRequested: false,
   disconnecting: false,
   autoReconnectEnabled: false,
@@ -29,6 +37,7 @@ const state = {
   lastDetectionAt: 0,
   detectionConnectedAt: 0,
   lastFrameAt: 0,
+  videoStream: false,   // true: web_video_server 스트림을 화면에 표시 중 / false: rosbridge 영상으로 표시(예전 방식)
   lastPatrolAt: 0,
   lastAlarmAt: 0,
   alarmStatus: null,
@@ -129,6 +138,8 @@ function resetLiveData() {
   state.lastFrameAt = 0;
   state.lastDetectionAt = 0;
   state.detectionConnectedAt = 0;
+  state.videoStream = false;
+  $('liveImage').onerror = null;
   $('liveImage').removeAttribute('src');
   $('liveImage').hidden = true;
   $('videoPlaceholder').hidden = false;
@@ -162,6 +173,12 @@ function riskLevel(level) {
 function onPatrolStatus(message) {
   state.latestPatrol = message;
   state.lastPatrolAt = Date.now();
+  // 12/15: 위험 정지(risk_stop)처럼 다른 노드가 목표를 취소하면 rosbridge가 이 화면에 결과를 안 줄 수 있음
+  // → 순찰 노드가 PAUSED/DONE/ERROR인데 보낸 지 3초가 지난 목표가 남아 있으면 끝난 것으로 보고 재개 버튼을 풂
+  if (state.patrolGoalId && Number(message.state) !== PATROL_STATE.PATROLLING && Date.now() - state.goalSentAt > 3000) {
+    state.patrolGoalId = null;
+    state.cancelRequested = false;
+  }
   const names = ['대기', '순찰 중', '일시 정지', '완료', '오류'];
   const name = names[Number(message.state)] || `알 수 없음 (${message.state})`;
   $('patrolState').innerHTML = `<i class="state-dot ${Number(message.state) === 1 ? 'active' : Number(message.state) === 4 ? 'danger-dot' : 'idle'}"></i>${name}`;
@@ -185,47 +202,31 @@ function renderPatrolControls() {
 }
 
 function startPatrol(resume = false, home = false) {
-  // 재개(C 방식, 12/7): 일시 정지 상태에서 같은 액션 목표를 다시 보내면 순찰 노드가 마지막 지점부터 이어감
-  // 출발점 복귀: laps -1 이면 순찰 노드가 순찰 없이 복귀 지점으로만 이동
+  // 재개(C 방식, 12/7): 일시 정지 상태에서 같은 목표를 다시 보내면 순찰 노드가 마지막 지점부터 이어감
+  // 출발점 복귀: 순찰 없이 복귀 지점으로만 이동
+  // 12/15: 액션을 직접 보내지 않고 /safe_rover/patrol_cmd 로 start / resume / home 글자만 보냄
   const button = home ? 'homeButton' : resume ? 'resumePatrolButton' : 'startPatrolButton';
-  const canceledMessage = home ? '출발점 복귀를 취소했습니다.' : '순찰 액션을 취소했습니다. 재개 버튼으로 이어서 진행할 수 있습니다.';
   if (!state.patrolAction || $(button).disabled) return;
   state.cancelRequested = false;
-  let goalId = null;
-
   try {
-    goalId = state.patrolAction.sendGoal(
-      { points: [], laps: home ? -1 : 1 },   // 1: 한 바퀴 돈 뒤 출발점 복귀 → 완료(DONE), -1: 복귀만 (12/14)
-      (result) => {
-        if (state.patrolGoalId === goalId) state.patrolGoalId = null;
-        const wasCanceled = state.cancelRequested || Number(state.latestPatrol?.state) === PATROL_STATE.PAUSED;
-        state.cancelRequested = false;
-        const message = wasCanceled
-          ? canceledMessage
-          : result.success
-          ? (home ? '출발점 복귀 완료' : '순찰 액션 완료 (' + (result.completed_laps ?? 0) + '회)')
-          : '순찰 액션 실패: ' + (result.reason || '원인 미상');
-        setConnectionMessage(message);
-        renderPatrolControls();
-      },
-      (feedback) => {
-        if (feedback.current_point) $('currentPoint').textContent = feedback.current_point;
-      },
-      (error) => {
-        if (state.patrolGoalId === goalId) state.patrolGoalId = null;
-        const wasCanceled = state.cancelRequested || Number(state.latestPatrol?.state) === PATROL_STATE.PAUSED;
-        state.cancelRequested = false;
-        setConnectionMessage(wasCanceled
-          ? canceledMessage
-          : '순찰 액션 실패: ' + (error || '원인 미상'));
-        renderPatrolControls();
-      },
-    );
-    state.patrolGoalId = goalId;
+    state.patrolAction.publish({ data: home ? 'home' : resume ? 'resume' : 'start' });
+    state.patrolGoalId = `cmd-${Date.now()}`;   // 결과(patrol_cmd_result)나 순찰 상태로 정리됨
+    state.goalSentAt = Date.now();
     setConnectionMessage(home ? '출발점 복귀 명령을 보냈습니다.' : resume ? '재개 명령을 보냈습니다. 마지막 지점부터 이어서 순찰합니다.' : '순찰 시작 명령을 보냈습니다. 로봇 상태 토픽을 확인하세요.');
   } catch (error) {
     state.patrolGoalId = null;
-    setConnectionMessage('순찰 시작 명령 실패: ' + error.message);
+    setConnectionMessage('순찰 명령 실패: ' + error.message);
+  }
+  renderPatrolControls();
+}
+
+// 로봇 patrol_cmd 노드가 보내는 처리 결과 한 줄
+function onPatrolCmdResult(message) {
+  const text = String(message.data || '');
+  setConnectionMessage(text);
+  if (/(완료|멈춤|실패|거절|없음)/.test(text)) {
+    state.patrolGoalId = null;
+    state.cancelRequested = false;
   }
   renderPatrolControls();
 }
@@ -233,13 +234,12 @@ function startPatrol(resume = false, home = false) {
 function pausePatrol() {
   if (!state.patrolAction || $('pausePatrolButton').disabled) return;
   try {
-    if (state.patrolGoalId) state.patrolAction.cancelGoal(state.patrolGoalId);
-    else state.patrolAction.cancelAllGoals();
+    state.patrolAction.publish({ data: 'pause' });   // 로봇 patrol_cmd 노드가 순찰 목표를 모두 취소
     state.cancelRequested = true;
-    setConnectionMessage('순찰 액션 취소 명령을 보냈습니다. 상태 토픽에서 일시 정지를 확인하세요.');
+    setConnectionMessage('일시 정지 명령을 보냈습니다. 상태 토픽에서 일시 정지를 확인하세요.');
     renderPatrolControls();
   } catch (error) {
-    setConnectionMessage('순찰 취소 명령 실패: ' + error.message);
+    setConnectionMessage('일시 정지 명령 실패: ' + error.message);
   }
 }
 function resumePatrol() {
@@ -431,17 +431,19 @@ function connectRos({ automatic = false } = {}) {
     $('alarmStateBadge').textContent = '대기';
     $('alarmStateBadge').className = 'device-state';
     state.lastAlarmAt = 0;
-    state.patrolAction = new ROSLIB.Action({
+    state.patrolAction = new ROSLIB.Topic({
       ros,
-      name: DEFAULTS.patrolAction,
-      actionType: 'safe_rover_interfaces/action/Patrol',
+      name: DEFAULTS.patrolCmdTopic,
+      messageType: 'std_msgs/msg/String',
     });
+    subscribe(DEFAULTS.patrolCmdResultTopic, 'std_msgs/msg/String', onPatrolCmdResult);
     subscribe(DEFAULTS.riskTopic, 'safe_rover_interfaces/msg/Risk', onRisk);
     subscribe(DEFAULTS.statusTopic, 'safe_rover_interfaces/msg/PatrolStatus', onPatrolStatus);
     subscribe(DEFAULTS.alarmTopic, 'std_msgs/msg/String', onAlarmStatus);
     subscribe(DEFAULTS.detectionTopic, 'safe_rover_interfaces/msg/DetectionArray', onDetections);
     subscribe(DEFAULTS.imageTopic, 'sensor_msgs/msg/CompressedImage', onCompressedImage,
-      { throttle_rate: 500, queue_length: 1, queue_size: 1 });
+      { throttle_rate: DEFAULTS.captureThrottleMs, queue_length: 1, queue_size: 1 });
+    startVideoStream(url);
     renderPatrolControls();
   });
   ros.on('error', (error) => {
@@ -550,7 +552,7 @@ function renderDetectionOverlay() {
   context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
   context.clearRect(0, 0, width, height);
 
-  if (!state.lastDetectionAt || Date.now() - state.lastDetectionAt > 1500 || !state.lastFrameAt || Date.now() - state.lastFrameAt > 3000) return;
+  if (!state.lastDetectionAt || Date.now() - state.lastDetectionAt > 1500 || !state.lastFrameAt || Date.now() - state.lastFrameAt > 6000) return;
 
   const scale = Math.min(width / 640, height / 360);
   const offsetX = (width - 640 * scale) / 2;
@@ -591,16 +593,41 @@ function renderDetectionOverlay() {
     context.fillText(label, x + 4, labelY + 2);
   });
 }
+// web_video_server 스트림 주소: rosbridge 주소(ws://IP:9090)의 IP에 8080 포트
+function videoStreamUrl(bridgeUrl) {
+  const host = new URL(bridgeUrl.replace(/^ws/, 'http')).hostname;
+  return `http://${host}:${DEFAULTS.videoPort}/stream?${DEFAULTS.videoQuery}`;
+}
+
+function startVideoStream(bridgeUrl) {
+  const image = $('liveImage');
+  state.videoStream = true;
+  image.onerror = () => {
+    // web_video_server가 없거나 끊기면 예전처럼 rosbridge 영상(2초에 1장)으로 표시
+    state.videoStream = false;
+    $('imageRate').textContent = '스트림 없음 → ROS 영상';
+  };
+  image.onload = () => {
+    $('imageDimensions').textContent = `해상도 ${image.naturalWidth}×${image.naturalHeight}`;
+  };
+  image.src = videoStreamUrl(bridgeUrl);
+  image.hidden = false;
+  $('videoPlaceholder').hidden = true;
+  $('imageRate').textContent = '영상 스트림';
+}
+
 function onCompressedImage(message) {
   const format = String(message.format || '').toLowerCase();
   const mime = format.includes('png') ? 'image/png' : 'image/jpeg';
   const src = `data:${mime};base64,${message.data}`;
-  $('liveImage').src = src;
+  if (!state.videoStream) {
+    $('liveImage').src = src;
+  }
   $('liveImage').hidden = false;
   $('videoPlaceholder').hidden = true;
   setCameraState('영상 수신 중', true);
   const now = Date.now();
-  if (state.lastFrameAt) {
+  if (state.lastFrameAt && !state.videoStream) {
     const fps = 1000 / (now - state.lastFrameAt);
     $('imageRate').textContent = `FPS ${fps.toFixed(1)}`;
   }
@@ -612,6 +639,7 @@ function onCompressedImage(message) {
   renderDetectionOverlay();
   renderPpeStatus();
   if (state.latestFrames.length > 15) state.latestFrames.shift();
+  if (state.videoStream) return;
   $('imageDimensions').textContent = '해상도 수신 중';
   $('liveImage').onload = () => {
     $('imageDimensions').textContent = `해상도 ${$('liveImage').naturalWidth}×${$('liveImage').naturalHeight}`;
@@ -619,7 +647,7 @@ function onCompressedImage(message) {
 }
 
 function selectFrame(riskStamp) {
-  const recentFrames = state.latestFrames.filter((frame) => Date.now() - frame.receivedAt <= 2000);
+  const recentFrames = state.latestFrames.filter((frame) => Date.now() - frame.receivedAt <= 4000);   // 캡처용 영상 2초 간격
   if (!recentFrames.length) return null;
   const target = riskStamp ? Number(riskStamp.sec) + Number(riskStamp.nanosec || 0) / 1e9 : 0;
   if (!target) return recentFrames[recentFrames.length - 1];
@@ -838,7 +866,7 @@ function init() {
       $('controlStatusText').textContent = '현재 상태: 상태 지연';
       renderPatrolControls();
     }
-    if (state.lastFrameAt && now - state.lastFrameAt > 3000) {
+    if (state.lastFrameAt && now - state.lastFrameAt > 6000) {   // 캡처용 ROS 영상이 2초 간격이라 6초
       state.lastFrameAt = 0;
       state.latestFrames = [];
       $('liveImage').hidden = true;
